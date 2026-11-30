@@ -64,7 +64,7 @@ function resizeWindow(width, height, dx, dy) {
 var VERSION = '3.1.0-ultimate';
 // 3: bounded cancellable FIFO, ownership cleanup and build/session fencing.
 var PROTOCOL = 4;
-var BUILD = '2110ea11e1d2558617d6ae11'; // stamped by bridge/launcher.mjs build
+var BUILD = '46211ec7942e0790dc36bfee'; // stamped by bridge/launcher.mjs build
 var INSTANCE_ID = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 // One metadata-only receipt, never a retained SceneNode or creation payload.
 var historyCandidate = null;
@@ -901,6 +901,141 @@ async function inspectPaint(cmd) {
   return result;
 }
 
+async function localCollection(cmd) {
+  stringField(cmd, 'collectionId', true);
+  var collection = await checked(figma.variables.getVariableCollectionByIdAsync(cmd.collectionId));
+  if (!collection || collection.remote) throw operationError(cmd, 'collection-not-found', 'Unknown local collection');
+  return collection;
+}
+async function upsertModes(cmd) {
+  stringField(cmd, 'collectionName', true);
+  var names = cmd.names;
+  if (!Array.isArray(names) || !names.length || names.length > 20 || new Set(names).size !== names.length ||
+      names.some(function (name) { return typeof name !== 'string' || !name.trim() || name.length > 127; })) {
+    throw operationError(cmd, 'invalid-request', 'Supply 1–20 distinct mode names');
+  }
+  var api = figma.variables;
+  var collection = localByName(cmd, await checked(api.getLocalVariableCollectionsAsync()), cmd.collectionName);
+  var created = !collection, added = [];
+  if (collection && collection.modes.find(function (mode) { return mode.modeId === collection.defaultModeId; }).name !== names[0]) {
+    throw operationError(cmd, 'identity-conflict', 'The existing collection has a different default mode');
+  }
+  try {
+    if (created) {
+      collection = api.createVariableCollection(cmd.collectionName);
+      collection.renameMode(collection.defaultModeId, names[0]);
+    }
+    for (var name of names.slice(1)) {
+      if (!collection.modes.some(function (mode) { return mode.name === name; })) added.push(collection.addMode(name));
+    }
+    return collectionInfo(collection);
+  } catch (err) {
+    var outcome = 'not-started';
+    try {
+      if (created && collection) { collection.remove(); outcome = 'rolled-back'; }
+      else if (added.length) { for (var id of added.reverse()) collection.removeMode(id); outcome = 'rolled-back'; }
+    } catch (_) { outcome = 'partial'; }
+    throw operationError(cmd, 'mode-write-failed', err.message || String(err), {}, outcome);
+  }
+}
+async function localString(cmd, id) {
+  if (typeof id !== 'string' || !id) throw operationError(cmd, 'invalid-request', 'A local string variable ID is required');
+  var variable = await checked(figma.variables.getVariableByIdAsync(id));
+  if (!variable || variable.remote || variable.resolvedType !== 'STRING') throw operationError(cmd, 'variable-type-mismatch', 'Expected a local STRING variable');
+  return variable;
+}
+async function upsertString(cmd) {
+  stringField(cmd, 'name', true);
+  var collection = await localCollection(cmd);
+  var entries = Object.entries(cmd.valuesByMode || {});
+  if (!entries.length || entries.some(function (entry) { return !collection.modes.some(function (mode) { return mode.modeId === entry[0]; }); })) {
+    throw operationError(cmd, 'mode-not-in-collection', 'Supply a string or string alias for one or more modes in the collection');
+  }
+  var api = figma.variables, prepared = [];
+  for (var entry of entries) {
+    var value = entry[1];
+    if (typeof value === 'string') prepared.push([entry[0], value]);
+    else if (value && value.type === 'VARIABLE_ALIAS') {
+      var target = await localString(cmd, value.id);
+      if (target.variableCollectionId === collection.id && target.name === cmd.name) throw operationError(cmd, 'invalid-request', 'A variable cannot alias itself');
+      prepared.push([entry[0], api.createVariableAlias(target)]);
+    } else throw operationError(cmd, 'invalid-request', 'Expected string or VARIABLE_ALIAS');
+  }
+  var list = await checked(api.getLocalVariablesAsync());
+  var variable = localByName(cmd, list.filter(function (v) { return v.variableCollectionId === collection.id; }), cmd.name);
+  if (variable && variable.resolvedType !== 'STRING') throw operationError(cmd, 'variable-type-mismatch', 'Expected a STRING variable');
+  var changed = false;
+  try {
+    if (!variable) { variable = api.createVariable(cmd.name, collection, 'STRING'); changed = true; }
+    for (var pair of prepared) {
+      var saved = variable.valuesByMode[pair[0]], next = pair[1];
+      if (saved === next || (saved && next && saved.type === 'VARIABLE_ALIAS' && next.type === 'VARIABLE_ALIAS' && saved.id === next.id)) continue;
+      variable.setValueForMode(pair[0], next); changed = true;
+    }
+    return { variableId: variable.id, collectionId: collection.id, valuesByMode: variable.valuesByMode, changed: changed };
+  } catch (err) { throw operationError(cmd, 'variable-write-failed', err.message || String(err), {}, changed ? 'partial' : 'failed'); }
+}
+async function bindText(cmd) {
+  var rows = cmd.bindings;
+  if (!Array.isArray(rows) || !rows.length || rows.length > 100 || new Set(rows.map(function (row) { return row && row.nodeId; })).size !== rows.length) {
+    throw operationError(cmd, 'invalid-request', 'Supply 1–100 unique text bindings');
+  }
+  var prepared = [], variables = new Map(), fonts = new Map();
+  for (var row of rows) {
+    if (!row || typeof row.nodeId !== 'string') throw operationError(cmd, 'invalid-request', 'A text node ID is required');
+    var node = await checked(figma.getNodeByIdAsync(row.nodeId));
+    if (!node || node.type !== 'TEXT') throw operationError(cmd, 'node-type-mismatch', 'Expected a text node', {nodeId: row.nodeId});
+    var bound = node.boundVariables && node.boundVariables.characters;
+    if (bound && bound.id === row.variableId) continue;
+    if (typeof row.expected === 'string' && row.expected !== node.characters) {
+      throw operationError(cmd, 'identity-conflict', 'Text has changed since it was inventoried', {nodeId: row.nodeId});
+    }
+    if (!variables.has(row.variableId)) variables.set(row.variableId, await localString(cmd, row.variableId));
+    prepared.push({ node: node, variable: variables.get(row.variableId) });
+    for (var font of nodeFonts(node)) fonts.set(font.family + '\n' + font.style, font);
+  }
+  for (var loaded of fonts.values()) await checked(figma.loadFontAsync(loaded));
+  for (var item of prepared) noteTarget(item.node, 'write');
+  var changed = 0;
+  try {
+    for (var entry of prepared) {
+      entry.node.setBoundVariable('characters', entry.variable); changed++;
+    }
+    return { count: rows.length, changed: changed };
+  } catch (err) { throw operationError(cmd, 'text-binding-failed', err.message || String(err), { changed: changed }, changed ? 'partial' : 'failed'); }
+}
+async function inspectText(cmd) {
+  stringField(cmd, 'nodeId', true);
+  var node = await checked(figma.getNodeByIdAsync(cmd.nodeId));
+  if (!node || node.type !== 'TEXT') throw operationError(cmd, 'node-type-mismatch', 'Expected a text node');
+  noteTarget(node, 'read');
+  var binding = node.boundVariables && node.boundVariables.characters;
+  var variable = binding && await localString(cmd, binding.id);
+  return { nodeId: node.id, characters: node.characters, variableId: binding ? binding.id : null, value: variable ? variable.resolveForConsumer(node).value : node.characters };
+}
+async function setMode(cmd) {
+  stringField(cmd, 'nodeId', true);
+  var collection = await localCollection(cmd);
+  var node = await checked(figma.getNodeByIdAsync(cmd.nodeId));
+  if (!node || typeof node.setExplicitVariableModeForCollection !== 'function') throw operationError(cmd, 'node-type-mismatch', 'Expected a node with an explicit variable mode');
+  if (cmd.modeId !== null && !collection.modes.some(function (mode) { return mode.modeId === cmd.modeId; })) throw operationError(cmd, 'mode-not-in-collection', 'Unknown mode');
+  noteTarget(node, 'write');
+  var previous = (node.explicitVariableModes || {})[collection.id] || null;
+  if (cmd.modeId === null) node.clearExplicitVariableModeForCollection(collection);
+  else node.setExplicitVariableModeForCollection(collection, cmd.modeId);
+  return { nodeId: node.id, collectionId: collection.id, previousModeId: previous, modeId: cmd.modeId };
+}
+function requestedVariableAction(cmd, action) {
+  if (action && action.type === 'CLOSE') return { type: 'CLOSE' };
+  if (action && action.type === 'SET_VARIABLE_MODE' && typeof action.variableCollectionId === 'string' && typeof action.variableModeId === 'string') {
+    return { type: action.type, variableCollectionId: action.variableCollectionId, variableModeId: action.variableModeId };
+  }
+  if (action && action.type === 'SET_VARIABLE' && typeof action.variableId === 'string' && typeof action.value === 'string') {
+    return { type: action.type, variableId: action.variableId, variableValue: { type: 'STRING', resolvedType: 'STRING', value: action.value } };
+  }
+  throw operationError(cmd, 'invalid-request', 'Unsupported ordered prototype action');
+}
+
 var prototypeRevision = 0;
 function scanEntry(node, owner, visible, present) {
   return { node: node, owner: present ? node.id : owner, visible: visible && node.visible !== false,
@@ -997,6 +1132,11 @@ var OPS = {
   'variables.upsertColor': upsertColor,
   'variables.bindPaint': bindPaint,
   'variables.inspectPaint': inspectPaint,
+  'variables.upsertModes': upsertModes,
+  'variables.upsertString': upsertString,
+  'variables.bindText': bindText,
+  'variables.inspectText': inspectText,
+  'variables.setMode': setMode,
   layoutInfo: async function (cmd) {
     requireFileKey(cmd.expectedFileKey);
     var page = await checked(figma.getNodeByIdAsync(cmd.pageId));
@@ -1438,6 +1578,10 @@ var OPS = {
     var rs = (cmd.reactions || []).map(function (r) {
       var trigger = r.trigger || { type: 'ON_CLICK' };
       if (trigger.type === 'ON_KEY_DOWN' && !trigger.device) trigger.device = 'KEYBOARD';
+      if (r.actions !== undefined) {
+        if (!Array.isArray(r.actions) || !r.actions.length || r.actions.length > 20) throw operationError(cmd, 'invalid-request', 'Supply 1–20 ordered prototype actions');
+        return { trigger: trigger, actions: r.actions.map(function (item) { return requestedVariableAction(cmd, item); }) };
+      }
       var action;
       if (r.back) {
         action = { type: 'BACK' };
@@ -1461,6 +1605,7 @@ var OPS = {
       // Older API shape: a single `action` per reaction.
       var legacy = rs.map(function (r) { return { trigger: r.trigger, action: r.actions[0] }; });
       try {
+        if (rs.some(function (r) { return r.actions.length > 1; })) throw e1;
         if (typeof node.setReactionsAsync === 'function') await node.setReactionsAsync(legacy);
         else node.reactions = legacy;
       } catch (e2) {
@@ -1734,7 +1879,8 @@ function identity() {
   return { version: VERSION, protocol: PROTOCOL, build: BUILD, file: figma.root.name,
     fileKey: typeof figma.fileKey === 'string' ? figma.fileKey : null, instanceId: INSTANCE_ID,
     capabilities: { fileKey: typeof figma.fileKey === 'string' && !!figma.fileKey, smartBuilderBoard: true,
-      localColorVariables: figma.editorType === 'figma' && figma.variables ? 1 : 0, prototypeInspection: figma.editorType === 'figma' ? 1 : 0,
+      localColorVariables: figma.editorType === 'figma' && figma.variables ? 1 : 0,
+      localStringVariables: figma.editorType === 'figma' && figma.variables ? 1 : 0, prototypeInspection: figma.editorType === 'figma' ? 1 : 0,
       undo: typeof figma.triggerUndo === 'function' ? 'owned-remove-restore' : false, redo: false, documentReload: false },
     page: figma.currentPage.name, pageId: figma.currentPage.id };
 }
@@ -1743,7 +1889,11 @@ var LIMITS = { messageBytes: 8 * 1024 * 1024, resultBytes: 32 * 1024 * 1024,
   specDepth: 64, exportPixels: 32 * 1024 * 1024 };
 var IMMEDIATE = { ping: true, info: true, cancel: true, verifyFile: true, inspectReservation: true };
 var MUTATING = { create: true, update: true, remove: true, reactions: true, flowStart: true, page: true, image: true, select: true,
-  'variables.upsertColor': true, 'variables.bindPaint': true };
+  'variables.upsertColor': true, 'variables.bindPaint': true,
+  'variables.upsertModes': true,
+  'variables.upsertString': true,
+  'variables.bindText': true,
+  'variables.setMode': true };
 function mutatesArtwork(cmd) { return !!MUTATING[cmd.op] && !(cmd.op === 'page' && cmd.action === 'select'); }
 var YIELD_EVERY = 100;
 var waiting = [], queuedBytes = 0, current = null;

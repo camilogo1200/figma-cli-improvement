@@ -10,13 +10,18 @@ import { sizedRoots, layoutFootprint, findSpace, positionedCommand } from './bri
 const fail = (kind, message, details) => { throw bridgeError(kind, message, { outcome: 'not-started', details }); };
 const short = v => typeof v === 'string' ? v.slice(0, 128) : null;
 const key = (v, name) => { if (typeof v !== 'string' || !/^[\w:.-]{1,128}$/.test(v)) fail('invalid-request', name + ' must be a short identifier'); return v; };
-const READS = new Set(['ping', 'info', 'verifyFile', 'inspectReservation', 'find', 'children', 'tree', 'exportImage', 'audit', 'fonts', 'layoutInfo', 'variables.list', 'variables.inspectPaint', 'prototype.inspect']);
+const READS = new Set(['ping', 'info', 'verifyFile', 'inspectReservation', 'find', 'children', 'tree', 'exportImage', 'audit', 'fonts', 'layoutInfo', 'variables.list', 'variables.inspectPaint', 'prototype.inspect', 'variables.inspectText']);
 const isRead = c => READS.has(c.op) || (c.op === 'page' && (!c.action || c.action === 'list'));
-const WRITES = new Set(['create', 'update', 'remove', 'reactions', 'flowStart', 'page', 'image', 'select', 'undo', 'reload', 'variables.upsertColor', 'variables.bindPaint']);
+const WRITES = new Set(['create', 'update', 'remove', 'reactions', 'flowStart', 'page', 'image', 'select', 'undo', 'reload', 'variables.upsertColor', 'variables.bindPaint', 'variables.upsertModes', 'variables.upsertString', 'variables.bindText', 'variables.setMode']);
 const requiredCapability = new Map([
   ['variables.list', 'localColorVariables'], ['variables.upsertColor', 'localColorVariables'],
   ['variables.bindPaint', 'localColorVariables'], ['variables.inspectPaint', 'localColorVariables'],
   ['prototype.inspect', 'prototypeInspection'],
+  ['variables.upsertModes', 'localStringVariables'],
+  ['variables.upsertString', 'localStringVariables'],
+  ['variables.bindText', 'localStringVariables'],
+  ['variables.inspectText', 'localStringVariables'],
+  ['variables.setMode', 'localStringVariables'],
 ]);
 const deletesPage = c => c?.op === 'page' && c.action === 'delete';
 const commandsOf = j => j.action === 'cmd' ? [j.payload.cmd] : j.payload.cmds;
@@ -371,7 +376,7 @@ export class BridgeCoordinator {
     if (batch) laneId = 'batch-' + id;
     return new Promise((resolve, reject) => {
       const j = { id, worker: w, laneId, lease, autoPlan, label, payload, action, bytes, state: 'queued', enqueuedAt: Date.now(), timeoutMs, queueTimeoutMs, resolve, reject, signal: options.signal, onWire: options.onId,
-        upserts: commands.some(cmd => cmd.op === 'variables.upsertColor') };
+        upserts: commands.some(cmd => ['variables.upsertColor', 'variables.upsertModes', 'variables.upsertString'].includes(cmd.op)) };
       j.abort = () => this.cancel(id, w.workerId, 'client-gone');
       j.timer = setTimeout(() => this.finish(j, bridgeError('queue-timeout', 'Coordinator queue deadline exceeded', { outcome: 'not-started' })), queueTimeoutMs);
       const turnKey = laneOwner(w) + '/' + laneId;
