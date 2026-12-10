@@ -195,6 +195,40 @@ test('one component binding is read from each actual consumer, including modes a
   assert.equal((await h.run(inspect)).kind, 'unresolved-variable');
 });
 
+test('a paint that names a color variable is bound when the layer is created or updated; an unknown variable changes nothing', async () => {
+  const h = variableHarness(), token = (await h.run(stageColor)).result;
+  const bound = { type: 'VARIABLE_ALIAS', id: token.variableId };
+  const made = await h.run({ op: 'create', parent: h.page.id, select: false, zoom: false,
+    spec: { name: 'Card', x: 0, y: 0, fill: { variable: token.variableId, color: '#332A45', opacity: 0.5 },
+      children: [{ name: 'Inner', fill: '#FFFFFF' }] } });
+  const card = h.nodes.get(made.result.created[0].id);
+  assert.deepEqual(card.fills[0].boundVariables, { color: bound }); assert.equal(card.fills[0].opacity, 0.5);
+  assert.equal(card.children[0].fills[0].boundVariables, undefined);
+  const before = h.made;
+  const refused = await h.run({ op: 'create', parent: h.page.id, spec: { name: 'Nope', x: 0, y: 0, children: [{ name: 'Deep', fill: { variable: 'absent' } }] } });
+  assert.equal(refused.kind, 'invalid-request'); assert.equal(refused.outcome, 'rolled-back'); assert.equal(h.made, before);
+  const inner = card.children[0];
+  assert.equal((await h.run({ op: 'update', id: inner.id, spec: { name: 'Renamed', fill: { variable: 'absent' } } })).kind, 'invalid-request');
+  assert.equal(inner.name, 'Inner');
+  await h.run({ op: 'update', id: inner.id, spec: { fill: { variable: token.variableId } } });
+  assert.deepEqual(inner.fills[0].boundVariables, { color: bound });
+});
+
+test('a paint the host refuses to bind keeps its fallback colour and is reported; a host error names the layer', async () => {
+  const h = variableHarness(), token = (await h.run(stageColor)).result;
+  h.api.setBoundVariableForPaint = () => { throw new Error('not an object'); };
+  const made = await h.run({ op: 'create', parent: h.page.id, select: false, zoom: false,
+    spec: { name: 'Card', x: 0, y: 0, fill: { variable: token.variableId, color: '#FF0000' }, children: [{ name: 'Inner', fill: { variable: token.variableId, color: '#00FF00' } }] } });
+  const card = h.nodes.get(made.result.created[0].id);
+  assert.deepEqual(made.result.unboundPaints, { count: 2, bound: 0, error: 'not an object' });
+  const rgb = paint => [paint.color.r, paint.color.g, paint.color.b].join(' ');
+  assert.equal(card.fills[0].boundVariables, undefined); assert.equal(rgb(card.fills[0]), '1 0 0');
+  const updated = await h.run({ op: 'update', id: card.id, spec: { fill: { variable: token.variableId, color: '#0000FF' } } });
+  assert.equal(updated.result.unboundPaints.count, 1); assert.equal(rgb(card.fills[0]), '0 0 1');
+  const failed = await h.run({ op: 'create', parent: h.page.id, spec: { name: 'Outer', x: 0, y: 0, children: [{ name: 'FAIL' }] } });
+  assert.match(failed.error, /while creating "FAIL"/);
+});
+
 test('prototype inspection follows saved native actions and reports visibility and screen ownership across pages', async () => {
   const h = harness(), other = h.node('PAGE'); h.figma.root.appendChild(other);
   const child = (parent, type, name) => { const n = h.node(type); parent.appendChild(n); n.name = name; return n; };
@@ -1144,4 +1178,111 @@ test('remove deletes nodes but refuses pages and the document before deleting an
   const result = await h.done(h.send({ op: 'remove', ids: [a.id, 'gone', b.id, a.id] }));
   assert.deepEqual(result.result, { removed: [a.id, b.id] });
   assert.equal(a.removed, true); assert.equal(b.removed, true); assert.equal(other.removed, false);
+});
+
+// Figma with skipInvisibleInstanceChildren on: a layer hidden inside an instance is
+// missing from lookups and throws when read through a reference taken earlier.
+function instanceHarness() {
+  const h = harness({ extend(figma) {
+    const find = figma.getNodeByIdAsync;
+    figma.getNodeByIdAsync = async id => {
+      const n = await find(id);
+      // Figma fails on a nested instance that a swap property controls once the skip is off.
+      if (n && n.swapBound && !figma.skipInvisibleInstanceChildren) throw new TypeError('not an object');
+      return n && n.sublayer && n.visible === false && figma.skipInvisibleInstanceChildren ? null : n;
+    };
+  } });
+  const comp = h.node('COMPONENT'), other = h.node('COMPONENT'), slot = h.node('INSTANCE');
+  h.page.appendChild(comp); h.page.appendChild(other); comp.appendChild(slot);
+  const applied = [], make = comp.createInstance;
+  comp.createInstance = function () {
+    const i = make.call(this);
+    i.componentProperties = { Size: { type: 'VARIANT', value: 'md' }, 'Icon leading#12:3': { type: 'BOOLEAN', value: true },
+      'Label#4:5': { type: 'TEXT', value: 'Button' }, 'Icon#9:9': { type: 'INSTANCE_SWAP', value: 'old' } };
+    i.setProperties = values => applied.push({ ...values });
+    i.getMainComponentAsync = async () => comp;
+    for (const layer of i.children) {
+      layer.sublayer = true; layer.visible = true; layer.opacity = 1; layer.swapComponent = function (c) { this.mainComponent = c; };
+      let x = 0;
+      Object.defineProperty(layer, 'x', { get() { if (this.visible === false && h.figma.skipInvisibleInstanceChildren) throw new Error('The node does not exist'); return x; }, set(v) { x = v; } });
+    }
+    return i;
+  };
+  return { ...h, comp, other, applied, run: cmd => h.done(h.send(cmd)) };
+}
+
+test('a layer inside an instance can be hidden, shown again and swapped', async () => {
+  const h = instanceHarness();
+  const made = await h.run({ op: 'create', parent: h.page.id, select: false, zoom: false, spec: { type: 'INSTANCE', of: h.comp.id } });
+  const instance = h.nodes.get(made.result.created[0].id), layer = instance.children[0];
+  const hidden = await h.run({ op: 'update', id: layer.id, spec: { visible: false } });
+  assert.equal(hidden.error, undefined); assert.equal(hidden.result.id, layer.id); assert.equal(layer.visible, false);
+  assert.equal(h.figma.skipInvisibleInstanceChildren, true, 'the skip is back on afterwards');
+  assert.equal(await h.figma.getNodeByIdAsync(layer.id), null, 'ordinary lookups no longer see it');
+  assert.equal((await h.run({ op: 'tree', id: instance.id, hidden: true })).result.children[0].id, layer.id);
+  const changed = await h.run({ op: 'update', id: layer.id, spec: { opacity: 0.5 } });
+  assert.equal(changed.error, undefined); assert.equal(layer.opacity, 0.5);
+  const shown = await h.run({ op: 'update', id: layer.id, spec: { visible: true } });
+  assert.equal(shown.error, undefined); assert.equal(layer.visible, true);
+
+  const swapped = await h.run({ op: 'update', id: layer.id, spec: { swap: h.other.id } });
+  assert.equal(swapped.error, undefined); assert.equal(layer.mainComponent, h.other);
+  for (const spec of [{ swap: h.page.id }, { swap: 'gone' }]) {
+    const bad = await h.run({ op: 'update', id: layer.id, spec: { ...spec, name: 'changed' } });
+    assert.equal(bad.kind, 'invalid-request'); assert.equal(bad.outcome, 'not-started');
+    assert.equal(layer.mainComponent, h.other); assert.notEqual(layer.name, 'changed', 'nothing changes on a wrong component');
+  }
+  const frame = h.node('FRAME'); h.page.appendChild(frame);
+  assert.equal((await h.run({ op: 'update', id: frame.id, spec: { swap: h.other.id } })).kind, 'invalid-request');
+  assert.equal(h.figma.skipInvisibleInstanceChildren, true);
+
+  // A visible layer is reached with the skip left on, so a nested instance that a swap
+  // property controls can be renamed, hidden and inspected.
+  layer.swapBound = true; layer.getMainComponentAsync = async () => h.other;
+  const renamed = await h.run({ op: 'update', id: layer.id, spec: { name: 'icon', visible: false } });
+  assert.equal(renamed.error, undefined); assert.equal(layer.name, 'icon'); assert.equal(layer.visible, false);
+  layer.visible = true;
+  assert.equal((await h.run({ op: 'component.inspect', id: layer.id })).result.mainComponentId, h.other.id);
+});
+
+test('instance properties go by the name Figma shows, at create and update', async () => {
+  const h = instanceHarness();
+  const made = await h.run({ op: 'create', parent: h.page.id, select: false, zoom: false,
+    spec: { type: 'INSTANCE', of: h.comp.id, props: { size: 'lg', 'Icon leading': false } } });
+  assert.equal(made.error, undefined);
+  assert.deepEqual(h.applied[0], { Size: 'lg', 'Icon leading#12:3': false });
+  const instance = h.nodes.get(made.result.created[0].id);
+  const updated = await h.run({ op: 'update', id: instance.id, spec: { props: { Icon: h.other.id, Label: 'Open day', 'Icon leading#12:3': true } } });
+  assert.equal(updated.error, undefined);
+  assert.deepEqual(h.applied[1], { 'Icon#9:9': h.other.id, 'Label#4:5': 'Open day', 'Icon leading#12:3': true });
+
+  for (const props of [{ Missing: 1 }, { 'Icon leading': 'yes' }, { Icon: h.page.id }, []]) {
+    const bad = await h.run({ op: 'update', id: instance.id, spec: { props, name: 'changed' } });
+    assert.equal(bad.kind, 'invalid-request'); assert.equal(bad.outcome, 'not-started');
+  }
+  assert.match((await h.run({ op: 'update', id: instance.id, spec: { props: { Missing: 1 } } })).error, /Size, Icon leading, Label, Icon/);
+  assert.equal(h.applied.length, 2); assert.notEqual(instance.name, 'changed');
+  const refused = await h.run({ op: 'create', parent: h.page.id, select: false, zoom: false, spec: { type: 'INSTANCE', of: h.comp.id, props: { Missing: 1 } } });
+  assert.equal(refused.outcome, 'rolled-back'); assert.equal(h.applied.length, 2);
+
+  const seen = (await h.run({ op: 'component.inspect', id: instance.id })).result;
+  assert.equal(seen.mainComponentId, h.comp.id);
+  assert.deepEqual(seen.properties[1], { name: 'Icon leading', key: 'Icon leading#12:3', type: 'BOOLEAN', value: true });
+  const set = h.node('COMPONENT_SET'); h.page.appendChild(set);
+  set.componentPropertyDefinitions = { Size: { type: 'VARIANT', defaultValue: 'md', variantOptions: ['md', 'lg'] } };
+  const variant = h.node('COMPONENT'); set.appendChild(variant);
+  for (const id of [set.id, variant.id]) {
+    const defs = (await h.run({ op: 'component.inspect', id })).result;
+    assert.deepEqual(defs.properties, [{ name: 'Size', key: 'Size', type: 'VARIANT', value: 'md', options: ['md', 'lg'] }]);
+  }
+  assert.equal((await h.run({ op: 'component.inspect', id: variant.id })).result.componentSetId, set.id);
+  assert.equal((await h.run({ op: 'component.inspect', id: h.page.id })).kind, 'invalid-request');
+
+  // A component set with conflicting variants: Figma throws on the property getter.
+  Object.defineProperty(instance, 'componentProperties', { get() { throw new Error('Component set for node has existing errors'); } });
+  const broken = (await h.run({ op: 'component.inspect', id: instance.id })).result;
+  assert.match(broken.unreadable, /existing errors/); assert.equal(broken.mainComponentId, h.comp.id); assert.deepEqual(broken.properties, []);
+  const refusedProps = await h.run({ op: 'update', id: instance.id, spec: { props: { Size: 'lg' } } });
+  assert.equal(refusedProps.kind, 'invalid-request'); assert.equal(refusedProps.outcome, 'not-started');
+  assert.match(refusedProps.error, /cannot be read/); assert.equal(h.applied.length, 2);
 });

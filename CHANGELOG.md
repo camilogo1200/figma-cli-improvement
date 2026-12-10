@@ -16,8 +16,47 @@
   and queued jobs again after the last await. The open page is left for its neighbour first. The
   result names the deleted page and counts its top-level nodes, and the page leaves the console map.
 - `figma-ultimate remove <nodeId…>` deletes frames, sections, groups or other nodes by id.
+- Instances can be changed after they are created. `update` takes `swap` (a component id) on an
+  instance or a nested instance, and `props` sets component properties by the name Figma shows,
+  on an `INSTANCE` spec or in an `update`. `component.inspect` lists a node's properties with their
+  types, values and variant options. `tree` with `"hidden": true` lists layers hidden inside
+  instances.
+
+- A paint can follow a color variable from the moment a layer is made:
+  `{ "variable": "<variable id>", "color": "#fallback" }` in `fill`, `stroke` or text `color`, in
+  `create` and `update`. The variables a request names are looked up before anything changes, so
+  an unknown id is refused and nothing is created or changed. A themed screen no longer needs one
+  `variables.bindPaint` per paint.
+
+- On Windows, `doctor` reports an installation that only one packaged app can see
+  (**Installation: only the app … can see it**), and `setup`, `start`, `restart`, `register` and
+  `autostart on` refuse to use it. Windows gives an app installed as a package, such as the Claude
+  desktop app, a private `%APPDATA%`: an agent inside it that ran `npm install -g` produced a copy
+  that Figma could not open and sign-in could not start, while every check run inside the app
+  passed. Remove such a copy where it was made (`npm uninstall -g figma-cli-ultimate`) and install
+  from a terminal outside the app.
+
+### Fixed
+- `update` with `"visible": false` on a layer inside an instance hid the layer and then failed,
+  which left a batch `partial` and its channel held. The plugin skips invisible instance layers,
+  so the layer could no longer be read once hidden. `update` now summarizes the layer before it
+  hides it, and looks a hidden layer up with the skip off only when the usual lookup finds
+  nothing: a layer inside an instance can be hidden, shown again and changed while hidden.
 
 ### Changed
+- `stop`, `restart` and a `setup` that needs a restart refuse when the running bridge was started
+  from another installation folder, and `doctor` names that folder. A clone installed as a copy
+  (`npm install -g --install-links .`) can now be edited and tested while agents use the bridge:
+  nothing run from the clone replaces the installed daemon. Before, a restart from the clone moved
+  the bridge to the clone's build, and every open plugin window was refused (build mismatch) until
+  it was closed and run again.
+- `doctor` run from such a clone reports automatic start and the plugin's registration as the
+  installation's (**on for the installation in …**, **registered from the installation in …**) and
+  exits 0 while the builds match. It used to mark both as problems and say to run `autostart on`,
+  which is refused there, and to import the clone's manifest, which adds a second copy of the
+  plugin in Figma. When the bridge is down or runs another build, the arrow gives the
+  installation's own command. An automatic start left behind by a folder that no longer exists is
+  named as such, with the two files to delete.
 - `remove` looks up every id before deleting anything. A page or the document among them refuses the
   whole request, `not-started`; it used to pass a page straight to Figma.
 - In Figma's dark appearance the default IOS theme is graphite: near-black neutral surfaces, gray

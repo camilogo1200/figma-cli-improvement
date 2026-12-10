@@ -1,11 +1,11 @@
 // figma-ultimate: install, connect and drive the figma-cli-ultimate bridge.
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as fig from '../bridge/fig.mjs';
-import { stampBuild, start, stop, restart, existing } from '../bridge/launcher.mjs';
+import { stampBuild, start, stop, restart, existing, otherInstallation } from '../bridge/launcher.mjs';
 import { buildIdentity, PROJECT_ROOT } from '../src/lib/bridge-build.js';
 import { STATE_DIR, previousStatePending } from '../src/lib/bridge-state.js';
 import { retirePrevious, previousDaemon, previousFolder, PREVIOUS_PORT, UPGRADE_IN_PLACE } from './previous-version.mjs';
@@ -82,11 +82,16 @@ function nodeMajor() { return Number(process.versions.node.split('.')[0]); }
 const psError = e => String(e.stderr || e.message).split(/\r?\n/).map(l => l.trim()).find(l => l && !/^(At |\+|CategoryInfo|FullyQualifiedErrorId)/.test(l)) || e.message;
 
 // ---- automatic start (Windows sign-in companion) ----
-export function autostartState() {
+// The installation folder that starts at sign-in, or null when automatic start is off.
+function autostartOwner() {
   try {
     const c = JSON.parse(readFileSync(join(STATE_DIR, 'companion.json'), 'utf8'));
-    return c.enabled ? (same(c.root, PROJECT_ROOT) ? 'on' : 'other') : 'off';
-  } catch { return 'off'; }
+    return c.enabled ? { root: c.root } : null;
+  } catch { return null; }
+}
+export function autostartState() {
+  const owner = autostartOwner();
+  return !owner ? 'off' : same(owner.root, PROJECT_ROOT) ? 'on' : 'other';
 }
 async function autostart(on) {
   if (process.platform !== 'win32') throw new Error('Automatic start is available on Windows. On this system, run figma-ultimate start after signing in.');
@@ -105,6 +110,55 @@ export function commandOnPath(name, env = process.env) {
 }
 function pathTip() {
   if (!commandOnPath('figma-ultimate') && existsSync(join(PROJECT_ROOT, '.git'))) hint(`To use figma-ultimate in any terminal, run npm install -g . in ${PROJECT_ROOT}`);
+}
+
+// ---- where this installation is stored ----
+// Windows gives an app installed as a package a private %APPDATA%. What that app, or
+// an agent working inside it, installs there exists for that app alone: Figma cannot
+// open the manifest and sign-in cannot find the companion, while every check run
+// inside the app passes. The plain path hides this; the resolved one names the package.
+export function privateStorage(root = PROJECT_ROOT, { platform = process.platform, resolve = realpathSync.native } = {}) {
+  if (platform !== 'win32') return null;
+  try {
+    const path = resolve(root), found = /\\AppData\\Local\\Packages\\([^\\_]+)[^\\]*\\LocalCache\\/i.exec(path);
+    return found ? { app: found[1], path } : null;
+  } catch { return null; }
+}
+const HIDDEN_FIX = 'remove it here (npm uninstall -g figma-cli-ultimate), then install it and run figma-ultimate setup in a terminal opened outside that app';
+// The refusal for a command that would start, schedule or register such an installation.
+// Reading, stopping and uninstalling stay possible.
+export function hiddenInstallation(sub, rest = [], hidden = privateStorage()) {
+  const exposes = ['setup', 'start', 'restart', 'register'].includes(sub) || (sub === 'autostart' && rest[0] !== 'off');
+  if (!hidden || !exposes) return null;
+  return new Error(`This installation is in the private storage of the app ${hidden.app} (${hidden.path}). Only that app can see it: Figma cannot load the plugin from it, and a bridge started here stops when the app updates. To fix it, ${HIDDEN_FIX}.`);
+}
+
+// ---- what another installation owns ----
+// A clone that is being edited beside an installed copy shares that copy's bridge. The
+// start at sign-in and the registration in Figma are that copy's too, and moving any of
+// them to the clone leaves every open plugin window refused until it is run again. So
+// doctor reports them as the other installation's, and a start or a change goes through
+// that installation's own command.
+const commandOf = root => `node "${join(root, 'bin', 'figma-ultimate.mjs')}"`;
+export function ownedElsewhere({ owner = null, running = false, autostartRoot = null, registration: r = null, root = PROJECT_ROOT, exists = existsSync } = {}) {
+  const other = typeof autostartRoot === 'string' && !same(autostartRoot, root) ? autostartRoot : null;
+  const alive = !!other && exists(join(other, 'bridge', 'start-companion.ps1'));
+  // The installation that runs the bridge: the folder a running daemon was started from,
+  // else, while no bridge runs, the folder that starts at sign-in.
+  const inUse = owner || (alive && !running ? other : null);
+  const theirs = !!inUse && !!r?.copies.some(c => same(c.manifestPath, join(inUse, 'plugin', 'manifest.json')));
+  return {
+    inUse,
+    start: inUse ? `start it with the installation that runs it: ${commandOf(inUse)} start` : 'figma-ultimate start',
+    use: owner && `for Figma work use that installation: ${commandOf(owner)}. To run this folder's build instead, stop the bridge there first (autostart off, then stop), then run figma-ultimate setup here and the plugin again in each open file`,
+    autostart: !other ? null
+      : inUse && same(other, inUse) ? { level: 'ok', detail: `on for the installation in ${other}`, fix: null }
+      : alive ? { level: 'warn', detail: `on for another installation: ${other}`, fix: `to start this one at sign-in instead: ${commandOf(other)} autostart off, then figma-ultimate autostart on` }
+      : { level: 'warn', detail: `set up for an installation that is gone: ${other}`, fix: `delete the shortcut "Figma CLI Ultimate" from the Startup folder (Win+R, shell:startup) and ${join(STATE_DIR, 'companion.json')}, then figma-ultimate autostart on` },
+    plugin: !theirs ? null
+      : r.registered ? { level: 'warn', detail: `registered twice: from this folder and from the installation in ${inUse}`, fix: `to keep only that one: quit Figma, then ${commandOf(inUse)} register --figma-settings` }
+      : { level: 'ok', detail: `registered from the installation in ${inUse}`, fix: null },
+  };
 }
 
 // ---- connected files ----
@@ -223,33 +277,45 @@ async function setup(flags) {
 async function doctor(flags) {
   const checks = [], add = (level, name, detail, fix = null) => checks.push({ level, name, detail, fix });
   add(nodeMajor() >= 20 ? 'ok' : 'error', 'Node.js', process.versions.node, nodeMajor() >= 20 ? null : 'Install Node.js 20 or newer');
+  // Automatic start and the registration below compare paths, so they would pass for a copy nothing else can open.
+  const hidden = privateStorage();
+  if (hidden) add('error', 'Installation', `only the app ${hidden.app} can see it (${hidden.path})`, HIDDEN_FIX);
   const local = buildIdentity();
   add(local.pluginStamped ? 'ok' : 'error', 'Plugin build', local.pluginStamped ? local.pluginBuild.slice(0, 8) : 'not stamped', local.pluginStamped ? null : 'figma-ultimate build');
   if (previousStatePending()) add('error', 'Previous version', 'its pairings and reservations have not been moved', 'figma-ultimate setup');
   const previous = await previousDaemon(), elsewhere = previous.state === 'other' && previousFolder(previous.info);
   if (previous.state === 'ours') add('warn', 'Previous version', `still running on port ${PREVIOUS_PORT}`, 'figma-ultimate setup');
   if (elsewhere) add('warn', 'Previous version', `still running from ${elsewhere} on port ${PREVIOUS_PORT}`, `in that folder: ${UPGRADE_IN_PLACE}`);
+  let settings = null, info = null, failed = null;
+  try { settings = readFigmaSettings(); } catch {}
+  try { info = await existing(); } catch (e) { failed = e; }
+  const r = settings ? registration(settings) : null;
+  // Another installation's daemon is shared while the builds match and is never restarted from here.
+  const owner = otherInstallation(info), sign = autostartOwner();
+  const theirs = ownedElsewhere({ owner, running: !!info, autostartRoot: sign?.root, registration: r });
   let daemon = null;
-  try {
-    daemon = await existing();
-    if (!daemon) add('error', 'Bridge', 'not running', 'figma-ultimate start');
-    else try { fig.assertDaemon(daemon, local); add('ok', 'Bridge', `running on 127.0.0.1:${fig.PORT}`); }
-    catch { add('error', 'Bridge', 'running an older build', 'figma-ultimate restart'); daemon = null; }
-  } catch (e) {
-    add('error', 'Bridge', e.kind === 'unauthorized' ? `port ${fig.PORT} is used by another program` : e.message, e.kind === 'unauthorized' ? `stop the program on port ${fig.PORT}` : 'figma-ultimate restart');
+  if (failed) add('error', 'Bridge', failed.kind === 'unauthorized' ? `port ${fig.PORT} is used by another program` : failed.message, failed.kind === 'unauthorized' ? `stop the program on port ${fig.PORT}` : 'figma-ultimate restart');
+  else if (!info) add('error', 'Bridge', 'not running', theirs.start);
+  else {
+    try { fig.assertDaemon(info, local); daemon = info; add('ok', 'Bridge', `running on 127.0.0.1:${fig.PORT}` + (owner ? ` from ${owner}` : '')); }
+    catch {
+      if (owner) add('error', 'Bridge', `runs a different build from ${owner}`, theirs.use);
+      else add('error', 'Bridge', 'running an older build', 'figma-ultimate restart');
+    }
   }
   if (process.platform === 'win32') {
-    const a = autostartState();
-    add(a === 'on' ? 'ok' : 'warn', 'Automatic start', a === 'on' ? 'on' : a === 'other' ? 'set up by another installation' : 'off', a === 'on' ? null : 'figma-ultimate autostart on');
+    const a = !sign ? 'off' : same(sign.root, PROJECT_ROOT) ? 'on' : 'other';
+    if (hidden && a === 'on') add('error', 'Automatic start', 'on, but Windows cannot find this installation at sign-in');
+    else if (a === 'other' && theirs.autostart) add(theirs.autostart.level, 'Automatic start', theirs.autostart.detail, hidden ? null : theirs.autostart.fix);
+    else add(a === 'on' ? 'ok' : 'warn', 'Automatic start', a === 'on' ? 'on' : a === 'other' ? 'set up by another installation' : 'off', a === 'on' || hidden ? null : 'figma-ultimate autostart on');
   }
-  let settings = null;
-  try { settings = readFigmaSettings(); } catch {}
   if (!settings) add('warn', 'Figma Desktop', figmaSettingsPath() ? 'settings not found; is Figma Desktop installed?' : 'not available on this system');
   else {
-    const r = registration(settings);
-    add(r.registered ? 'ok' : 'error', 'Plugin in Figma', r.registered ? 'registered' : r.copies.length ? `registered from another folder: ${r.copies[0].manifestPath}` : 'not registered',
+    if (hidden) add(r.registered ? 'error' : 'warn', 'Plugin in Figma', r.registered ? 'registered, but Figma cannot open this installation' : r.copies.length ? `registered from another folder: ${r.copies[0].manifestPath}` : 'not registered');
+    else if (theirs.plugin) add(theirs.plugin.level, 'Plugin in Figma', theirs.plugin.detail, theirs.plugin.fix);
+    else add(r.registered ? 'ok' : 'error', 'Plugin in Figma', r.registered ? 'registered' : r.copies.length ? `registered from another folder: ${r.copies[0].manifestPath}` : 'not registered',
       r.registered ? null : `Plugins → Development → Import plugin from manifest… → ${MANIFEST_PATH}`);
-    if (r.registered && r.copies.length) add('warn', 'Older plugin copies', `${r.copies.length} also registered`, 'quit Figma, then figma-ultimate register --figma-settings');
+    if (r.registered && r.copies.length && !theirs.plugin) add('warn', 'Older plugin copies', `${r.copies.length} also registered`, 'quit Figma, then figma-ultimate register --figma-settings');
   }
   if (daemon) {
     const files = await connectedFiles().catch(() => []);
@@ -363,6 +429,8 @@ export async function main(args = process.argv.slice(2)) {
   try {
     if (sub === 'help' || sub === '--help' || sub === '-h' || flags.help) { console.log(HELP); return; }
     if (sub === 'version' || sub === '--version' || sub === '-v') { console.log(VERSION); return; }
+    const refusal = hiddenInstallation(sub, rest);
+    if (refusal) throw refusal;
     if (sub === 'setup') return await setup(flags);
     if (sub === 'doctor') return await doctor(flags);
     if (sub === 'status') return await status(flags);

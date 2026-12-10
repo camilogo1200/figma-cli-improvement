@@ -64,7 +64,7 @@ function resizeWindow(width, height, dx, dy) {
 var VERSION = '3.1.0-ultimate';
 // 3: bounded cancellable FIFO, ownership cleanup and build/session fencing.
 var PROTOCOL = 4;
-var BUILD = '46211ec7942e0790dc36bfee'; // stamped by bridge/launcher.mjs build
+var BUILD = '64b16176a578501fde0b6f57'; // stamped by bridge/launcher.mjs build
 var INSTANCE_ID = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
 // One metadata-only receipt, never a retained SceneNode or creation payload.
 var historyCandidate = null;
@@ -119,9 +119,47 @@ function gradientTransform(deg) {
   ];
 }
 
+// A paint can follow a local color variable: { "variable": "<variable id>", "color": "#fallback" }.
+// The variables a request names are looked up before anything is created or changed
+// (loadPaintVariables), so an unknown id leaves the file as it was.
+var paintVariables = {};
+// Binding is never worth losing the layer over: if the host refuses, the paint stays a plain
+// solid of the fallback colour and the result reports how many were left unbound and why.
+var paintBinding = { bound: 0, failed: 0, error: null };
+function unboundPaints() { return paintBinding.failed ? { count: paintBinding.failed, bound: paintBinding.bound, error: paintBinding.error } : null; }
+async function loadPaintVariables(value) {
+  paintBinding = { bound: 0, failed: 0, error: null };
+  var ids = {};
+  (function walk(x, depth) {
+    if (!x || typeof x !== 'object' || depth > 80) return;
+    if (Array.isArray(x)) { for (var i = 0; i < x.length; i++) walk(x[i], depth + 1); return; }
+    if (typeof x.variable === 'string' && x.variable) ids[x.variable] = true;
+    for (var key in x) walk(x[key], depth + 1);
+  })(value, 0);
+  paintVariables = {};
+  for (var id in ids) {
+    var v = await checked(figma.variables.getVariableByIdAsync(id));
+    if (!v || v.remote || v.resolvedType !== 'COLOR') throw failure('invalid-request', 'Unknown local color variable: ' + id, 'not-started');
+    paintVariables[id] = v;
+  }
+}
+
 function paintFrom(p) {
   if (p == null) return null;
   if (typeof p === 'string') return solidPaint(p);
+  if (typeof p.variable === 'string' && p.variable) {
+    if (!paintVariables[p.variable]) throw failure('invalid-request', 'Unknown local color variable: ' + p.variable, 'not-started');
+    var plain = solidPaint(p.color || '#000000', p.opacity);
+    try {
+      var bound = figma.variables.setBoundVariableForPaint(merge({ visible: true, blendMode: 'NORMAL', boundVariables: {} }, plain), 'color', paintVariables[p.variable]);
+      paintBinding.bound++;
+      return bound;
+    } catch (err) {
+      paintBinding.failed++;
+      if (!paintBinding.error) paintBinding.error = err.message || String(err);
+      return plain;
+    }
+  }
 
   var t = (p.type || 'SOLID').toUpperCase();
   if (t === 'SOLID') return solidPaint(p.color, p.opacity);
@@ -517,6 +555,7 @@ async function createNode(spec) {
     current.copiedNodes = (current.copiedNodes || 0) + count;
     var copy = source.createInstance();
     ownNode(copy);
+    if (spec.props != null) copy.setProperties(await resolveInstanceProps(copy, spec.props));
     if (spec.name) copy.name = spec.name;
     if (spec.opacity != null) copy.opacity = spec.opacity;
     if (spec.visible != null) copy.visible = !!spec.visible;
@@ -606,25 +645,34 @@ async function createNode(spec) {
   return node;
 }
 
+// An error from the host says what went wrong but not where: name the layer being made.
 async function buildTree(spec) {
-  checkCancelled();
-  var node = await createNode(spec);
-  checkCancelled();
-  await tick();
-  if (String(spec.type || '').toUpperCase() === 'INSTANCE') return node;
-  var kids = spec.children || [];
+  try {
+    checkCancelled();
+    var node = await createNode(spec);
+    checkCancelled();
+    await tick();
+    if (String(spec.type || '').toUpperCase() === 'INSTANCE') return node;
+    var kids = spec.children || [];
 
-  for (var i = 0; i < kids.length; i++) {
-    var child = await buildTree(kids[i]);
-    node.appendChild(child);
-    applyChildLayout(child, kids[i]);
+    for (var i = 0; i < kids.length; i++) {
+      var child = await buildTree(kids[i]);
+      node.appendChild(child);
+      applyChildLayout(child, kids[i]);
+    }
+
+    applySizing(node, spec);
+    checkCancelled();
+
+    if (spec.rotation != null && 'rotation' in node) node.rotation = spec.rotation;
+    return node;
+  } catch (err) {
+    if (err && typeof err === 'object' && !err.kind && !err.layer) {
+      err.layer = String(spec.name || spec.type || 'layer');
+      try { err.message = (err.message || 'Host error') + ' (while creating "' + err.layer + '")'; } catch (_) {}
+    }
+    throw err;
   }
-
-  applySizing(node, spec);
-  checkCancelled();
-
-  if (spec.rotation != null && 'rotation' in node) node.rotation = spec.rotation;
-  return node;
 }
 
 // ============ placement ============
@@ -670,6 +718,113 @@ async function resolveParent(ref) {
   var n = await checked(figma.getNodeByIdAsync(ref));
   if (!n) throw new Error('Parent not found: ' + ref);
   return n;
+}
+
+// A layer hidden inside an instance is skipped by lookups and throws when read
+// through an older reference (skipInvisibleInstanceChildren above). Only the job
+// holding the turn runs here, and none of these paths reach a pause point.
+async function seeingHidden(work) {
+  var skip = figma.skipInvisibleInstanceChildren;
+  try { figma.skipInvisibleInstanceChildren = false; } catch (e) {}
+  try { return await work(); }
+  finally { try { figma.skipInvisibleInstanceChildren = skip; } catch (e) {} }
+}
+// Looks a node up the usual way and switches the skip off only when that finds
+// nothing, which is the case for a layer hidden inside an instance. With the skip
+// off, Figma fails ("not an object") on a nested instance that a swap property
+// controls, so the skip stays on for every node it can already reach.
+async function withNode(id, work) {
+  var node = await checked(figma.getNodeByIdAsync(id));
+  if (node) return work(node);
+  return seeingHidden(async function () { return work(await checked(figma.getNodeByIdAsync(id))); });
+}
+
+// The component an instance is swapped to: a component or one variant, never a set.
+async function swapTarget(id) {
+  var target = typeof id === 'string' ? await checked(figma.getNodeByIdAsync(id)) : null;
+  if (!target || target.type !== 'COMPONENT') throw failure('invalid-request', 'swap needs the ID of an existing component (a variant works, a component set does not)', 'not-started');
+  return target;
+}
+
+// Component properties by the name Figma shows ("Icon leading"), without the
+// "#id" suffix the API adds to boolean, text and swap properties. Every name and
+// value is resolved before anything changes, so a wrong name changes nothing.
+function plainProperty(name) { return String(name).split('#')[0]; }
+async function resolveInstanceProps(node, props) {
+  if (node.type !== 'INSTANCE' || !props || typeof props !== 'object' || Array.isArray(props)) {
+    throw failure('invalid-request', 'props needs an instance and an object of property values', 'not-started');
+  }
+  var current;
+  // Figma refuses to read properties while the component set has conflicting variants.
+  try { current = node.componentProperties || {}; }
+  catch (e) { throw failure('invalid-request', 'The properties of this instance cannot be read: ' + String(e.message || e).slice(0, 256), 'not-started'); }
+  var names = Object.keys(current), values = {}, textKeys = [];
+  for (var key in props) {
+    var want = String(key).toLowerCase(), hit = null;
+    for (var i = 0; i < names.length && !hit; i++) {
+      if (names[i].toLowerCase() === want || plainProperty(names[i]).toLowerCase() === want) hit = names[i];
+    }
+    if (!hit) {
+      throw failure('invalid-request', 'No component property "' + String(key).slice(0, 64) + '". This instance has: ' +
+        (names.map(plainProperty).join(', ').slice(0, 512) || 'none'), 'not-started');
+    }
+    var type = current[hit].type, value = props[key];
+    if (type === 'BOOLEAN') {
+      if (typeof value !== 'boolean') throw failure('invalid-request', 'Property "' + plainProperty(hit) + '" takes true or false', 'not-started');
+    } else if (type === 'INSTANCE_SWAP') value = (await swapTarget(value)).id;
+    else {
+      value = String(value);
+      if (type === 'TEXT') textKeys.push(hit);
+    }
+    values[hit] = value;
+  }
+  // A text property writes characters, which Figma refuses without the layer's fonts.
+  if (textKeys.length && typeof node.findAllWithCriteria === 'function') {
+    var texts = node.findAllWithCriteria({ types: ['TEXT'] });
+    for (var t = 0; t < texts.length; t++) {
+      var ref = texts[t].componentPropertyReferences;
+      if (!ref || textKeys.indexOf(ref.characters) === -1) continue;
+      var fonts = nodeFonts(texts[t]);
+      for (var f = 0; f < fonts.length; f++) { await figma.loadFontAsync(fonts[f]); checkCancelled(); }
+    }
+  }
+  return values;
+}
+
+// What an instance, component or component set exposes: property names as Figma
+// shows them, their types, values (an instance) or defaults, and variant options.
+async function inspectComponent(cmd) {
+  return withNode(cmd.id, async function (node) {
+    if (!node) throw new Error('Node not found: ' + cmd.id);
+    if (['INSTANCE', 'COMPONENT', 'COMPONENT_SET'].indexOf(node.type) === -1) {
+      throw failure('invalid-request', 'component.inspect needs an instance, a component or a component set', 'not-started');
+    }
+    noteTarget(node, 'read');
+    var out = { id: node.id, name: node.name, type: node.type, mainComponentId: null, componentSetId: null, properties: [] };
+    var owner = node, values = null, defs = null;
+    if (node.type === 'INSTANCE') {
+      owner = await checked(node.getMainComponentAsync());
+      out.mainComponentId = owner ? owner.id : null;
+      // Figma refuses to read values while the component set has conflicting
+      // variants. Say so, and still report the component and its definitions.
+      try { values = node.componentProperties || {}; }
+      catch (e) { out.unreadable = String(e.message || e).slice(0, 256); }
+    }
+    if (owner && owner.type === 'COMPONENT' && owner.parent && owner.parent.type === 'COMPONENT_SET') {
+      owner = owner.parent; out.componentSetId = owner.id;
+    }
+    // A variant has no definitions of its own, and a library component may not expose them.
+    try { defs = owner ? owner.componentPropertyDefinitions : null; } catch (e) { defs = null; }
+    var keys = Object.keys(values || defs || {});
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i], def = (defs && defs[k]) || {}, now = values && values[k];
+      var item = { name: plainProperty(k), key: k, type: (now && now.type) || def.type || null,
+        value: now ? now.value : def.defaultValue === undefined ? null : def.defaultValue };
+      if (def.variantOptions) item.options = def.variantOptions.slice(0, 128);
+      out.properties.push(item);
+    }
+    return out;
+  });
 }
 
 // ping, info and cancel answer at once, outside the queue (see IMMEDIATE), so
@@ -1126,7 +1281,65 @@ async function inspectPrototype(cmd) {
   }
 }
 
+// swap and props are resolved before anything changes, so a wrong component ID or
+// property name leaves the node as it was. A layer inside an instance is hidden
+// last, after it has been summarized: once hidden it can no longer be read.
+async function updateNode(cmd, node) {
+  if (!node) throw new Error('Node not found: ' + cmd.id);
+  noteTarget(node, 'write');
+  var s = cmd.spec || {};
+  if ((s.swap != null || s.props != null) && node.type !== 'INSTANCE') throw failure('invalid-request', 'swap and props need an instance', 'not-started');
+  await loadPaintVariables(s);
+  var swapTo = s.swap != null ? await swapTarget(s.swap) : null;
+  // Properties belong to the component the instance ends up with.
+  var props = s.props != null && !swapTo ? await resolveInstanceProps(node, s.props) : null;
+  var text = node.type === 'TEXT' && TEXT_FIELDS.some(function (k) { return s[k] != null; });
+  var fonts = text ? await loadTextUpdate(node, s) : null;
+
+  if (swapTo) {
+    node.swapComponent(swapTo);
+    if (s.props != null) props = await resolveInstanceProps(node, s.props);
+  }
+  if (props) node.setProperties(props);
+  if (s.name) node.name = s.name;
+  var fills = toPaints(s.fill);
+  if (fills && 'fills' in node) node.fills = fills;
+  var strokes = toPaints(s.stroke);
+  if (strokes && 'strokes' in node) node.strokes = strokes;
+  if (s.strokeWidth != null && 'strokeWeight' in node) node.strokeWeight = s.strokeWidth;
+  applyRadius(node, s);
+  applyEffects(node, s);
+  if (s.opacity != null && 'opacity' in node) node.opacity = s.opacity;
+  if (s.visible != null && s.visible) node.visible = true;
+  if (s.x != null) node.x = s.x;
+  if (s.y != null) node.y = s.y;
+  if (text) await applyText(node, s, fonts);
+  applyNamedSizing(node, s);
+  var out = summarize(node);
+  if (fonts && fonts.subs.length) out.fontFallbacks = fonts.subs;
+  if (unboundPaints()) out.unboundPaints = unboundPaints();
+  if (s.visible != null && !s.visible) node.visible = false;
+  return out;
+}
+
+async function treeOf(cmd) {
+  var root = cmd.id ? await checked(figma.getNodeByIdAsync(cmd.id)) : figma.currentPage;
+  if (!root) throw new Error('Node not found: ' + cmd.id);
+  var maxDepth = cmd.depth == null ? 3 : cmd.depth;
+  noteTarget(root, 'read');
+
+  function walk(n, d) {
+    var o = n.type === 'PAGE' ? { id: n.id, name: n.name, type: n.type } : summarize(n);
+    if (d < maxDepth && n.children && n.children.length) {
+      o.children = n.children.map(function (c) { return walk(c, d + 1); });
+    }
+    return o;
+  }
+  return walk(root, 0);
+}
+
 var OPS = {
+  'component.inspect': inspectComponent,
   'prototype.inspect': inspectPrototype,
   'variables.list': listVariables,
   'variables.upsertColor': upsertColor,
@@ -1252,6 +1465,7 @@ var OPS = {
   create: async function (cmd) {
     var specs = cmd.specs || (cmd.spec ? [cmd.spec] : []);
     if (!specs.length) throw new Error('create requires spec or specs');
+    await loadPaintVariables(specs);
 
     var parent = await resolveParent(cmd.parent);
     if (current.lease) {
@@ -1308,35 +1522,12 @@ var OPS = {
       out.performance = current.performance;
     }
     if (subs.length) out.fontFallbacks = subs;
+    if (unboundPaints()) out.unboundPaints = unboundPaints();
     return out;
   },
 
-  update: async function (cmd) {
-    var node = await checked(figma.getNodeByIdAsync(cmd.id));
-    if (!node) throw new Error('Node not found: ' + cmd.id);
-    noteTarget(node, 'write');
-    var s = cmd.spec || {};
-    var text = node.type === 'TEXT' && TEXT_FIELDS.some(function (k) { return s[k] != null; });
-    var fonts = text ? await loadTextUpdate(node, s) : null;
-
-    if (s.name) node.name = s.name;
-    var fills = toPaints(s.fill);
-    if (fills && 'fills' in node) node.fills = fills;
-    var strokes = toPaints(s.stroke);
-    if (strokes && 'strokes' in node) node.strokes = strokes;
-    if (s.strokeWidth != null && 'strokeWeight' in node) node.strokeWeight = s.strokeWidth;
-    applyRadius(node, s);
-    applyEffects(node, s);
-    if (s.opacity != null && 'opacity' in node) node.opacity = s.opacity;
-    if (s.visible != null) node.visible = !!s.visible;
-    if (s.x != null) node.x = s.x;
-    if (s.y != null) node.y = s.y;
-    if (text) await applyText(node, s, fonts);
-    applyNamedSizing(node, s);
-    var out = summarize(node);
-    if (fonts && fonts.subs.length) out.fontFallbacks = fonts.subs;
-    return out;
-  },
+  // A layer inside an instance can be hidden, shown again or changed while hidden.
+  update: function (cmd) { return withNode(cmd.id, function (node) { return updateNode(cmd, node); }); },
 
   find: async function (cmd) {
     var q = String(cmd.name || '').toLowerCase();
@@ -1367,21 +1558,8 @@ var OPS = {
     return out;
   },
 
-  tree: async function (cmd) {
-    var root = cmd.id ? await checked(figma.getNodeByIdAsync(cmd.id)) : figma.currentPage;
-    if (!root) throw new Error('Node not found: ' + cmd.id);
-    var maxDepth = cmd.depth == null ? 3 : cmd.depth;
-    noteTarget(root, 'read');
-
-    function walk(n, d) {
-      var o = n.type === 'PAGE' ? { id: n.id, name: n.name, type: n.type } : summarize(n);
-      if (d < maxDepth && n.children && n.children.length) {
-        o.children = n.children.map(function (c) { return walk(c, d + 1); });
-      }
-      return o;
-    }
-    return walk(root, 0);
-  },
+  // hidden: true also lists the layers hidden inside instances.
+  tree: function (cmd) { return cmd.hidden === true ? seeingHidden(function () { return treeOf(cmd); }) : treeOf(cmd); },
 
   // Every id is looked up before anything goes: a page or the document refuses
   // the whole request, untouched. Pages go through { op: 'page', action: 'delete' }.

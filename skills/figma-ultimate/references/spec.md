@@ -9,7 +9,7 @@ array of up to 128 as one batch. Field names are case-sensitive; most enum value
 - [Operations](#operations)
 - [create](#create)
 - [Node spec](#node-spec): common fields, auto layout, children in auto layout, paint, text, types
-- [update](#update)
+- [update](#update): fields, instances (overrides, hide, swap, properties)
 - [Examples](#examples)
 
 ## Operations
@@ -25,7 +25,8 @@ array of up to 128 as one batch. Field names are case-sensitive; most enum value
 | | `{"op":"page","action":"delete","id":"…"}` | `{deleted:{id,name}, roots, current}`. **Only** a page the user explicitly asked to delete, by id (CLI: `figma-ultimate page delete <id>`). If it is the open page, the user is moved to its neighbour first. Refused, `not-started`, for the file's only page (`last-page`) and a page other work is using (`page-busy`) |
 | `find` | `{"op":"find","name":"Button","limit":100}` | nodes on the **visible page** whose name contains the text |
 | `children` | `{"op":"children","id":"<page or node id>","prefix":"UI / "}` | direct children `[{id,name,type,x,y,w,h}]`. Without `id`: the visible page. Works for pages that are not visible |
-| `tree` | `{"op":"tree","id":"…","depth":3}` | nested summary |
+| `tree` | `{"op":"tree","id":"…","depth":3}` | nested summary. `"hidden":true` also lists layers hidden inside instances |
+| `component.inspect` | `{"op":"component.inspect","id":"<instance, component or set>"}` | `{id, name, type, mainComponentId, componentSetId, properties:[{name, key, type, value, options?}]}`: the property names `props` takes, with an instance's current values or a component's defaults |
 | `create` | see below | `{created:[{id,name,type,x,y,w,h}], fontFallbacks?, reservation?}` |
 | `update` | `{"op":"update","id":"…","spec":{…}}` | the node summary |
 | `reactions` | `{"op":"reactions","id":"<button>","reactions":[{"to":"<frame id>"}]}` | replaces the node's prototype reactions |
@@ -124,6 +125,11 @@ on an axis with `w` or `h`.
   `GRADIENT_RADIAL`, `GRADIENT_ANGULAR`, `GRADIENT_DIAMOND`.
 - Image: `{ "type": "IMAGE", "hash": "<from op image>", "scaleMode": "FILL" }` (`FIT`, `CROP`, `TILE`).
 - An array of paints stacks them; `"none"` clears.
+- Variable: `{ "variable": "<local color variable id>", "color": "#fallback", "opacity": 1 }` makes a
+  solid paint that follows the variable, in `create` and `update`, for `fill`, `stroke` and text
+  `color`. Ids come from `variables.upsertColor` or `variables.list`. Every variable a request names
+  is looked up first: an unknown id is `invalid-request` and nothing is created or changed
+  (`rolled-back` in a `create`, `not-started` in an `update`).
 
 ### Text
 
@@ -149,8 +155,9 @@ Text with `w` or `wSize: "FILL"` wraps at that width; otherwise it grows to fit 
 - `LINE`: `w` is its length; give it a `stroke` and `strokeWidth`.
 - `SVG`: `{ "type": "SVG", "svg": "<svg …>…</svg>", "w": 24 }` imports markup (colours baked in) and
   scales it to `w`.
-- `INSTANCE`: `{ "type": "INSTANCE", "of": "<component id>", "name", "opacity", "visible" }`. The id
-  must be a `COMPONENT`: a variant's id works, a component set's id does not. No `children`.
+- `INSTANCE`: `{ "type": "INSTANCE", "of": "<component id>", "name", "opacity", "visible", "props" }`.
+  The id must be a `COMPONENT`: a variant's id works, a component set's id does not. No `children`.
+  `props` sets component properties ([Instances](#instances)).
 - `COMPONENT`: like a frame; the result is a reusable component.
 - `SECTION`: a canvas section with `w`, `h` and children (explicit placement only).
 
@@ -161,8 +168,9 @@ Text with `w` or `wSize: "FILL"` wraps at that width; otherwise it grows to fit 
 ```
 
 Changes `name`, `fill`, `stroke`, `strokeWidth`, `radius`, `effects`, `opacity`, `visible`, `x`, `y`,
-`w`, `h`, and on text nodes the text fields above (with or without `text`). Only the fields you send
-change. Anything else (layout, padding, children) is not changed by `update`.
+`w`, `h`, on text nodes the text fields above (with or without `text`), and on instances `swap` and
+`props` ([Instances](#instances)). Only the fields you send change. Anything else (layout, padding,
+children) is not changed by `update`.
 
 - An auto-layout axis without `w`/`h` keeps its sizing: a fixed 390×844 screen stays fixed after a
   fill-only update. Sending `w` or `h` fixes that axis at the new size.
@@ -173,6 +181,31 @@ change. Anything else (layout, padding, children) is not changed by `update`.
 - Confirm the id with `tree` first: an update of a missing node fails and holds the file
   ([recovery.md](recovery.md)).
 - Updates to existing nodes are not transactions: a failure can leave some fields changed.
+
+### Instances
+
+An instance and the layers inside it take `update` like any node. A layer inside an instance has
+the id `I<instance id>;<id of that layer in the main component>` (nested instances chain more
+`;<id>` parts); `tree` on the instance returns them.
+
+- **Overrides:** `text` and the other text fields, `fill`, `stroke`, `opacity` and `visible` on a
+  layer; `w` / `h` on the instance itself.
+- **Hide and show:** `{ "visible": false }` hides a layer inside an instance, `{ "visible": true }`
+  brings it back. A hidden layer is left out of `tree` unless you send `"hidden": true`; its id
+  does not change, so it can still be updated.
+- **Swap:** `{ "op": "update", "id": "<instance or nested instance>", "spec": { "swap": "<component id>" } }`
+  replaces the component and keeps the overrides Figma can carry over. Use it to change an icon
+  inside a button or a nav item. The id must be a `COMPONENT`, as for `of`.
+- **Properties:** `"props": { "Size": "lg", "Icon leading": false, "Label": "Save", "Icon": "<component id>" }`
+  on an `INSTANCE` spec or in an `update` of an instance. Names are the ones Figma shows, in any
+  case, without the `#id` suffix; values are a variant option, `true` / `false`, a string, or a
+  component id for a swap property. Read the names with `component.inspect` first. When a
+  component set has conflicting variants (two with the same property values), Figma will not read
+  its properties: `component.inspect` then returns `unreadable` with Figma's message and `props`
+  is refused. `swap` and layer overrides still work on those instances.
+- A wrong component id or property name is refused before anything changes (`invalid-request`,
+  `not-started`; inside a `create` the request is `rolled-back`). The message lists the properties
+  the instance has. In a batch the items before it have still happened, so the batch is `partial`.
 
 ## Examples
 

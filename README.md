@@ -466,7 +466,9 @@ every outcome with its target and size. See [§6](#6-the-plugin-ui-banner-and-wo
 
 `npm install -g .` links the `figma-ultimate` command to the clone. It replaces a global install of this
 package, so you keep one installation. Without it, run each command from the clone as
-`node bin/figma-ultimate.mjs <command>`; setup reminds you.
+`node bin/figma-ultimate.mjs <command>`; setup reminds you. To change the code while agents keep
+using the bridge, install a copy instead of a link (`npm install -g --install-links .`): see
+[§4.8](#48-after-editing-the-source).
 
 The package ships only what runs, plus the agent skills: 36 files, about 160 kB, one dependency (`ws`).
 
@@ -545,11 +547,19 @@ plugin's registration in Figma and the connected files, and prints the command o
 each problem. It exits non-zero when something blocks work. `figma-ultimate status` is the one-line
 version (`--json` for scripts).
 
+Run from a clone beside an installed copy ([§4.8](#48-after-editing-the-source)), `doctor` reports
+the bridge, automatic start and the plugin's registration as that installation's (**on for the
+installation in …**, **registered from the installation in …**). Those lines need no fix. When
+something has to be started or changed, the arrow gives that installation's own command.
+
 ### 4.7 Update, restart, uninstall
 
 - **Update:** run the install command again (in a clone: `git pull`, then `npm ci`), then
   `figma-ultimate setup`. A new build restarts the bridge; close and reopen the plugin in each open
-  file (it shows a build mismatch until you do).
+  file (it shows a build mismatch until you do). On Windows, when the installation is a copy (from
+  GitHub or with `--install-links`), run `figma-ultimate autostart off` and `figma-ultimate stop`
+  before the install command: npm cannot replace the folder a running bridge works from and fails
+  with `EBUSY`. `setup` turns automatic start on again.
   Run `figma-ultimate skills install` again to update the agent skills.
 - **Restart:** `figma-ultimate restart`. Guarded: it refuses while work is active or uncertain and never
   kills a process by a PID it read from a file.
@@ -558,6 +568,39 @@ version (`--json` for scripts).
   `npm uninstall -g figma-cli-ultimate`. Pairings stay in `~/.figma-cli-ultimate` until you delete it.
 
 ### 4.8 After editing the source
+
+The daemon and the plugin refuse each other across builds, and an open plugin window keeps the code
+it was started with. So every restart onto a new build disconnects every open window until it is
+closed and run again. How often that happens depends on how the clone is installed.
+
+**Installed as a copy (recommended while agents use the bridge).** `npm install -g --install-links .`
+copies the clone into npm's global folder instead of linking it. The bridge, the `figma-ultimate`
+command and the plugin Figma loads then come from that copy, and editing the clone or running
+`npm test` never reaches them. Register the plugin in Figma from the copy (`figma-ultimate register`
+prints its manifest path), and do real work with `figma-ultimate`, not with
+`node bin/figma-ultimate.mjs` in the clone: once the clone's sources differ, its own client is refused
+(`build-mismatch`), and `stop`, `restart` and `setup` run from the clone refuse to replace the
+installed daemon ("The bridge runs from another installation"). To release what you changed:
+
+1. Wait until all workers are idle.
+2. `figma-ultimate autostart off`, then `figma-ultimate stop`. Windows cannot replace a folder that a
+   running program works from, and the bridge and its companion work from the installed copy.
+   Without this step the install fails with `EBUSY` and leaves the old copy as it was. If it still
+   fails, the companion has not exited yet: wait a few seconds and install again.
+3. In the clone: `npm test`, then `npm install -g --install-links .`
+4. `figma-ultimate setup`. It starts the bridge on the new build and turns automatic start on again.
+5. Close the plugin window in each file and run it again.
+
+On Windows, run these steps in your own terminal, not through an agent that works inside a desktop
+app installed as a Windows package (the Claude desktop app is one). Windows gives such an app a
+private `%APPDATA%`. An install made there exists only for that app: Figma cannot open its manifest
+and the start at sign-in cannot find it. `figma-ultimate doctor` names such a copy (**Installation:
+only the app … can see it**), and `setup`, `start`, `restart`, `register` and `autostart on` refuse
+to use it. Windows also closes every process the app started, the bridge included, each time it
+updates the app, even when the installation itself is a real one.
+
+**Linked (`npm install -g .`) or run from the clone.** The clone is the installation, so every edit is
+live:
 
 1. Turn off **Plugins → Development → Hot reload plugin**. A save with hot reload on can interrupt an
    active job.
@@ -624,7 +667,7 @@ long-running agents should use a highway ([§5.4](#54-highways-one-private-port-
 ### 5.2 Operations
 
 `ping`, `info`, `cancel`, `create`, `update`, `find`, `children`, `tree`, `remove`, `select`, `page`,
-`audit`, `fonts`, `reactions`, `flowStart`, `image`, `exportImage`.
+`audit`, `fonts`, `reactions`, `flowStart`, `image`, `exportImage`, `component.inspect`.
 
 - **`create`** accepts `spec` or `specs`. Common fields: `type`, `name`, `children`, `layout: ROW|COL`,
   `w/h`, `wSize/hSize: FILL|HUG`, `gap`, `p/px/py/pt/pr/pb/pl`, `justify/items`, `fill/stroke`, `radius`,
@@ -635,6 +678,13 @@ long-running agents should use a highway ([§5.4](#54-highways-one-private-port-
   `strokeWidth`, `radius`, `effects`, `opacity`, `visible`, `x/y`, `w/h`, and on text nodes the text
   fields. An auto-layout axis without `w`/`h` keeps its sizing, and text keeps its font, colour and
   wrapping unless `font/weight/style/italic`, `color` or `w` are sent (`{weight:'bold'}` keeps the family).
+- **Instances.** A layer inside an instance (`I<instance id>;<layer id>`, as `tree` returns it) takes
+  the same `update`: text, `fill`, `stroke`, `opacity`, and `visible` to hide it or show it again.
+  `{swap: componentId}` on an instance or a nested instance replaces its component, which is how an
+  icon inside a button changes. `props` on an `INSTANCE` spec or in an `update` sets component
+  properties by the name Figma shows: `{Size:'lg', 'Icon leading':false, Label:'Save', Icon: componentId}`.
+  `{op:'component.inspect', id}` lists those names with their types, values and variant options.
+  `{op:'tree', id, hidden:true}` also lists layers hidden inside instances.
 - **`image`** `{op:'image', base64}` returns a reusable image hash. Identical bytes reuse the same hash.
 - **`page`** `{op:'page', action:'list'|'create'|'select'|'rename'|'update'|'delete'}`. Use explicit page IDs as
   parents for page-specific builds; creation never needs the page to be visible.

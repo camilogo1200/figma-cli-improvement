@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { PairingApprovals } from '../src/lib/bridge-pairing.js';
 import { PREVIOUS_STATE_DIR } from '../src/lib/bridge-state.js';
 import { registration, withRegistration, registerInFigma, PLUGIN_ID } from '../cli/figma-plugins.mjs';
-import { pickFile, commandOnPath } from '../cli/index.mjs';
+import { pickFile, commandOnPath, privateStorage, hiddenInstallation, ownedElsewhere } from '../cli/index.mjs';
 import { previousFolder } from '../cli/previous-version.mjs';
 import { installSkills, bundledSkills, skillTargets, SKILLS_DIR, RECEIPT } from '../cli/skills.mjs';
 
@@ -147,8 +147,87 @@ test('setup can tell whether a terminal finds the figma-ultimate command', t => 
   assert.equal(commandOnPath('figma-ultimate', { PATH: '' }), false);
 });
 
+test('an installation that only one packaged app can see is named, and never started, scheduled or registered', () => {
+  // What a program started inside the app is told, and where Windows really put the files.
+  const plain = 'C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\figma-cli-ultimate';
+  const actual = 'C:\\Users\\me\\AppData\\Local\\Packages\\Claude_pzs8sxrjxfjjc\\LocalCache\\Roaming\\npm\\node_modules\\figma-cli-ultimate';
+  const hidden = privateStorage(plain, { platform: 'win32', resolve: () => actual });
+  assert.deepEqual(hidden, { app: 'Claude', path: actual });
+  assert.equal(privateStorage(plain, { platform: 'win32', resolve: () => actual.toLowerCase() }).app, 'claude');
+  // A real global install, a clone, another system, and a folder that cannot be resolved.
+  assert.equal(privateStorage(plain, { platform: 'win32', resolve: path => path }), null);
+  assert.equal(privateStorage('C:\\Repositories\\clone', { platform: 'win32', resolve: path => path }), null);
+  assert.equal(privateStorage(plain, { platform: 'darwin', resolve: () => actual }), null);
+  assert.equal(privateStorage(plain, { platform: 'win32', resolve: () => { throw new Error('ENOENT'); } }), null);
+  // The installation running these tests is a clone outside any app's storage.
+  assert.equal(privateStorage(), null);
+
+  for (const [sub, ...rest] of [['setup'], ['start'], ['restart'], ['register'], ['autostart'], ['autostart', 'on']]) {
+    const refusal = hiddenInstallation(sub, rest, hidden);
+    assert.ok(refusal instanceof Error, sub);
+    assert.match(refusal.message, /private storage of the app Claude/);
+    assert.ok(refusal.message.includes(actual) && refusal.message.includes('npm uninstall -g figma-cli-ultimate'));
+    assert.equal(hiddenInstallation(sub, rest, null), null);
+  }
+  // Looking, stopping and removing stay possible from such a copy.
+  for (const [sub, ...rest] of [['doctor'], ['status'], ['files'], ['stop'], ['uninstall'], ['autostart', 'off'], ['skills', 'install']]) {
+    assert.equal(hiddenInstallation(sub, rest, hidden), null, sub);
+  }
+});
+
+test('doctor run from a clone never says to move the bridge, its start at sign-in or its plugin away from the installation in use', () => {
+  const live = resolve(tmpdir(), 'npm', 'node_modules', 'figma-cli-ultimate'), clone = resolve(tmpdir(), 'clone'), old = resolve(tmpdir(), 'old-clone');
+  const manifest = root => join(root, 'plugin', 'manifest.json'), command = `node "${join(live, 'bin', 'figma-ultimate.mjs')}"`;
+  const figma = (...roots) => registration({ localFileExtensions: roots.map((root, i) => ({ id: i + 1, manifestPath: manifest(root), lastKnownPluginId: PLUGIN_ID, fileMetadata: { type: 'manifest', codeFileId: 90 + i, uiFileIds: [] } })) }, manifest(clone));
+  const at = facts => ownedElsewhere({ root: clone, exists: path => path.startsWith(live), ...facts });
+  const moves = c => [c.start, c.autostart?.fix, c.plugin?.fix].filter(Boolean).some(fix => /^figma-ultimate (start|autostart on)|Import plugin/.test(fix) || fix.includes(manifest(clone)));
+
+  // The usual case: the installed copy runs the bridge, starts at sign-in and is the one Figma loads.
+  let c = at({ owner: live, running: true, autostartRoot: live, registration: figma(live) });
+  assert.equal(c.inUse, live);
+  assert.deepEqual(c.autostart, { level: 'ok', detail: `on for the installation in ${live}`, fix: null });
+  assert.deepEqual(c.plugin, { level: 'ok', detail: `registered from the installation in ${live}`, fix: null });
+  assert.ok(c.use.startsWith(`for Figma work use that installation: ${command}.`));
+  assert.equal(moves(c), false);
+
+  // Its bridge is down: it is started with its own command, never from the clone.
+  c = at({ autostartRoot: live, registration: figma(live) });
+  assert.equal(c.inUse, live);
+  assert.equal(c.start, `start it with the installation that runs it: ${command} start`);
+  assert.equal(c.autostart.level, 'ok');
+  assert.equal(c.plugin.level, 'ok');
+  assert.equal(moves(c), false);
+
+  // The clone was imported in Figma as well: the copy to keep is the one in use.
+  c = at({ owner: live, running: true, autostartRoot: live, registration: figma(live, clone) });
+  assert.equal(c.plugin.level, 'warn');
+  assert.equal(c.plugin.fix, `to keep only that one: quit Figma, then ${command} register --figma-settings`);
+
+  // This folder runs the bridge while another one starts at sign-in: taking over says what it costs first.
+  c = at({ running: true, autostartRoot: live, registration: figma(live) });
+  assert.equal(c.inUse, null);
+  assert.equal(c.autostart.level, 'warn');
+  assert.equal(c.autostart.fix, `to start this one at sign-in instead: ${command} autostart off, then figma-ultimate autostart on`);
+  assert.equal(c.plugin, null);
+
+  // A folder that is gone owns nothing; autostart on alone would be refused there.
+  c = at({ autostartRoot: old, registration: figma(old) });
+  assert.equal(c.inUse, null);
+  assert.equal(c.start, 'figma-ultimate start');
+  assert.match(c.autostart.detail, /is gone/);
+  assert.match(c.autostart.fix, /shell:startup.*companion\.json.*figma-ultimate autostart on$/);
+  assert.equal(c.plugin, null);
+
+  // A copy registered from a folder that does not run the bridge is still a stale registration.
+  assert.equal(at({ owner: live, running: true, autostartRoot: live, registration: figma(old) }).plugin, null);
+  // The only installation: nothing is owned elsewhere.
+  for (const facts of [{}, { running: true, autostartRoot: clone, registration: figma(clone) }, { autostartRoot: undefined, registration: null }]) {
+    assert.deepEqual(at(facts), { inUse: null, start: 'figma-ultimate start', use: null, autostart: null, plugin: null });
+  }
+});
+
 // ---- agent skills ----
-const writeTree = (dir, files) => { for (const [rel, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text); } };
+const writeTree =(dir, files) => { for (const [rel, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text); } };
 const skillFiles = (path, names) => Object.fromEntries(names.map(n => [n, readFileSync(join(path, n), 'utf8')]));
 
 test('the bundled skills follow the Agent Skills format', () => {

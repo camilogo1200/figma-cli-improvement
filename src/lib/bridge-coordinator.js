@@ -10,7 +10,7 @@ import { sizedRoots, layoutFootprint, findSpace, positionedCommand } from './bri
 const fail = (kind, message, details) => { throw bridgeError(kind, message, { outcome: 'not-started', details }); };
 const short = v => typeof v === 'string' ? v.slice(0, 128) : null;
 const key = (v, name) => { if (typeof v !== 'string' || !/^[\w:.-]{1,128}$/.test(v)) fail('invalid-request', name + ' must be a short identifier'); return v; };
-const READS = new Set(['ping', 'info', 'verifyFile', 'inspectReservation', 'find', 'children', 'tree', 'exportImage', 'audit', 'fonts', 'layoutInfo', 'variables.list', 'variables.inspectPaint', 'prototype.inspect', 'variables.inspectText']);
+const READS = new Set(['ping', 'info', 'verifyFile', 'inspectReservation', 'find', 'children', 'tree', 'exportImage', 'audit', 'fonts', 'layoutInfo', 'variables.list', 'variables.inspectPaint', 'prototype.inspect', 'variables.inspectText', 'component.inspect']);
 const isRead = c => READS.has(c.op) || (c.op === 'page' && (!c.action || c.action === 'list'));
 const WRITES = new Set(['create', 'update', 'remove', 'reactions', 'flowStart', 'page', 'image', 'select', 'undo', 'reload', 'variables.upsertColor', 'variables.bindPaint', 'variables.upsertModes', 'variables.upsertString', 'variables.bindText', 'variables.setMode']);
 const requiredCapability = new Map([
