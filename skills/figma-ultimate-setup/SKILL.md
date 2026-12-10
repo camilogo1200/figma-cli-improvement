@@ -60,7 +60,10 @@ see the installation, and Windows closes the processes you started when it updat
    computer could pose as a Figma file.
    After pairing, the bridge starts at sign-in (Windows) and the plugin connects by itself when the
    user opens it in a file; Figma cannot open it for them.
-6. **Check:** `figma-ultimate doctor`, then `figma-ultimate files`.
+6. **Check the first file.** Run `figma-ultimate files` and find the design file's name, key and
+   current page. Run `figma-ultimate pages` to confirm the plugin can answer a document request.
+   When several files are connected, add `--file "<unique file name>"` to `pages`.
+   If the file is missing, run `figma-ultimate doctor` and follow the fix it prints.
 
 ## When a command fails
 

@@ -22,8 +22,8 @@ is guessed.
 | `figma-ultimate tree <nodeId>` | the node and 4 levels below: `id, name, type, x, y, w, h` |
 | `figma-ultimate export <nodeId> [out.png]` | writes a PNG at 2× and prints `{saved, id, name}` |
 
-`find`, `children` and the CLI's `tree` look at the page the user has open. For another page, send
-`{"op":"children","id":"<page id>"}` (it loads that page without switching to it).
+`find` and the CLI's `children` operate on the visible page. `tree` starts at the supplied node ID.
+For children of another page, send `{"op":"children","id":"<page id>"}`.
 
 `export` is limited to 32 megapixels (width × height × 4 at 2×). For a large frame, export a child
 or a smaller section.
@@ -47,6 +47,10 @@ them at least 24 px apart, and put overlapping pieces inside one frame. `SECTION
 nodes are not allowed in a layout.
 
 ## Status and inspection
+
+For component properties, send `{"op":"component.inspect","id":"<instance or component>"}`.
+Use the returned names in an `update` with `props`. For example, a button could expose `Label`,
+`Size`, and `Icon leading`. [Instance edits](spec.md#instances)
 
 ### Shared colors and saved prototype links
 

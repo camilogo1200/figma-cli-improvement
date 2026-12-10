@@ -2,7 +2,8 @@
 
 Multi-agent bridge for Figma Desktop: a daemon (lobby on `127.0.0.1:3049`), one private highway port
 per agent and file, a Figma plugin that executes structured JSON commands, and the `figma-ultimate`
-CLI. README.md is the full documentation; this file is the short version for agents working here.
+CLI. The [README](README.md) walks through setup and a first frame. The [reference guide](docs/guide.md)
+covers scripting, console views, recovery and development.
 
 ## Using the bridge (when the user asks for Figma work)
 
@@ -15,6 +16,9 @@ CLI. README.md is the full documentation; this file is the short version for age
 | "build these screens" | `figma-ultimate layout layout.json` (auto-placed, reserved zone) |
 | "run these commands" | `figma-ultimate send commands.json` (array = one batch, ≤128) |
 | "screenshot this" | `figma-ultimate export <nodeId> out.png` |
+| "change this component" | Inspect the instance with `component.inspect`, then use `update` with `props` or `swap` |
+| "theme or localize this screen" | Use the color, string, mode and binding operations in the [spec](skills/figma-ultimate/references/spec.md) |
+| "show me the prototype links" | Send `prototype.inspect` for the page or frame, then follow `nextCursor` |
 | "delete these frames / this page" | `figma-ultimate remove <nodeId…>` / `figma-ultimate page delete <pageId>`, only what the user named |
 | several files open | add `--file "<name part>"` or `--file <fileKey>` |
 | "use it from Claude Code / Codex" | `figma-ultimate skills install` (`--project` for this folder) |
@@ -55,7 +59,7 @@ Rules:
   `npm install -g --install-links .` (a real copy; plain `npm install -g .` links this folder and
   every edit becomes live again), `figma-ultimate setup`. The bridge and its companion work from the
   installed folder, and Windows cannot replace a folder in use: without the first two commands the
-  install fails with `EBUSY` and changes nothing. README §4.8 has both ways.
+  install fails with `EBUSY` and changes nothing. See the [source checkout workflow](docs/guide.md#48-after-editing-the-source).
 - **On Windows the user runs those commands in their own terminal; do not run them from an agent
   session inside the Claude desktop app** (or another app installed as a Windows package). There,
   npm writes under a private `%APPDATA%` that only that app sees: Figma cannot open the manifest and

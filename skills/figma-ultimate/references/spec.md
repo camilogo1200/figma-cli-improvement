@@ -36,6 +36,11 @@ array of up to 128 as one batch. Field names are case-sensitive; most enum value
 | `variables.upsertColor` | `{"op":"variables.upsertColor","collectionName":"Studio","name":"Stage/Background","value":"#332A45"}` | collection, variable and mode IDs, stored color and change flags |
 | `variables.bindPaint` | `{"op":"variables.bindPaint","nodeId":"<component>","property":"fills","paintIndex":0,"variableId":"<variable>"}` | previous and current binding |
 | `variables.inspectPaint` | `{"op":"variables.inspectPaint","nodeId":"<instance>","property":"fills","paintIndex":0}` | actual binding, effective mode, resolved color and paint opacity |
+| `variables.upsertModes` | `{"op":"variables.upsertModes","collectionName":"Language","names":["English","Spanish"]}` | local collection and mode IDs. The first name must match the default mode of an existing collection |
+| `variables.upsertString` | `{"op":"variables.upsertString","collectionId":"<collection>","name":"Cart/Title","valuesByMode":{"<mode>":"Cart"}}` | variable ID, values by mode and whether a value changed. A value can also be a local string alias |
+| `variables.bindText` | `{"op":"variables.bindText","bindings":[{"nodeId":"<text>","variableId":"<string variable>","expected":"Cart"}]}` | count and changed count for up to 100 unique text nodes. Optional `expected` checks existing text before a new binding |
+| `variables.inspectText` | `{"op":"variables.inspectText","nodeId":"<text>"}` | characters, bound variable ID (or null) and the value resolved for this node |
+| `variables.setMode` | `{"op":"variables.setMode","nodeId":"<frame>","collectionId":"<collection>","modeId":"<mode>"}` | previous and new explicit mode IDs. Send `null` for `modeId` to restore inheritance |
 | `image` | `{"op":"image","base64":"<PNG or JPEG>"}` | `{hash,width,height}` for image fills. Same bytes, same hash |
 | `fonts` | `{"op":"fonts","query":"Roboto"}` | installed families and their styles |
 | `audit` | `{"op":"audit","id":"<frame>"}` | text colours against their real background, small tap targets, overflow |
@@ -48,6 +53,26 @@ Reactions: each entry is `{trigger, to | back, navigation, transition}`. `trigge
 `{"type":"ON_CLICK"}`; `{"type":"ON_KEY_DOWN","keyCodes":[13]}` also works. `back:true` goes back.
 `navigation` defaults to `NAVIGATE` (`OVERLAY`, `SWAP`, `SCROLL_TO`, `CHANGE_TO` are Figma's other
 values). `transition` is a Figma Plugin API transition object or omitted for instant.
+
+To change a prototype variable during an interaction, supply an ordered `actions` array on the reaction.
+The array accepts 1–20 entries. Supported types are `SET_VARIABLE` with a string `value`,
+`SET_VARIABLE_MODE` with `variableCollectionId` and `variableModeId`, and `CLOSE`. For example,
+an overlay can apply a language mode before closing. Substitute the collection and mode IDs returned
+by `variables.upsertModes`.
+
+```json
+{
+  "op": "reactions",
+  "id": "<button in overlay>",
+  "reactions": [{
+    "trigger": { "type": "ON_CLICK" },
+    "actions": [
+      { "type": "SET_VARIABLE_MODE", "variableCollectionId": "<collection>", "variableModeId": "<mode>" },
+      { "type": "CLOSE" }
+    ]
+  }]
+}
+```
 
 For color identity, pagination, inheritance, and fixture verification, see
 [Shared colors and saved prototype links](commands.md#shared-colors-and-saved-prototype-links).
@@ -203,9 +228,10 @@ the id `I<instance id>;<id of that layer in the main component>` (nested instanc
   component set has conflicting variants (two with the same property values), Figma will not read
   its properties: `component.inspect` then returns `unreadable` with Figma's message and `props`
   is refused. `swap` and layer overrides still work on those instances.
-- A wrong component id or property name is refused before anything changes (`invalid-request`,
-  `not-started`; inside a `create` the request is `rolled-back`). The message lists the properties
-  the instance has. In a batch the items before it have still happened, so the batch is `partial`.
+- An update that only sets properties resolves their names before applying them. If you send both
+  `swap` and `props`, the plugin swaps first and resolves the properties against the new component.
+  If a property fails, inspect the instance to see which component it now uses. A batch keeps earlier
+  successful items and reports a partial outcome.
 
 ## Examples
 

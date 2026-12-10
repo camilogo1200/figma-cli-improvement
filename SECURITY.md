@@ -16,7 +16,7 @@ Fixes go into the latest release on the default branch. Older versions are not b
 
 ## What figma-cli-ultimate does on your machine
 
-This is the section to point at when someone asks before approving the tool.
+Setup pairs a Figma Desktop plugin window with the local bridge. The [quickstart](README.md#quickstart) shows where to compare the confirmation number.
 
 ### The daemon
 
@@ -53,7 +53,7 @@ This is the section to point at when someone asks before approving the tool.
 
 ### Data
 
-- No telemetry, analytics or outbound requests. Nothing leaves the machine.
+- The bridge sends job telemetry over loopback to the local plugin console. It does not send analytics to an external service.
 - No Figma API key or account token is involved.
 - The console shows where work happens and how much came back, never the contents of query results
   or images.

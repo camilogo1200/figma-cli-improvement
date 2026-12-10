@@ -47,8 +47,11 @@ switch to the **figma-ultimate-setup** skill (start with `figma-ultimate doctor`
    check names with `{"op":"fonts","query":"…"}`.
 5. **Report** the ids and names you created or changed.
 
-Spec fields for `create` and `update`, and every other op: [references/spec.md](references/spec.md).
-All CLI commands and Node scripts: [references/commands.md](references/commands.md).
+For component overrides, inspect the instance's properties before applying `props` or `swap`.
+For a themed or localized screen, read the collection and mode IDs first, then bind the paint or
+text layer. To check prototype wiring, inspect the saved reactions and flow starts. [Operations and examples](references/spec.md)
+
+For CLI commands and file-bound Node scripts, see the [command reference](references/commands.md).
 
 ## When something fails
 

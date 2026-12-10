@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- String variables and collection modes support localized text. Bind strings to text layers,
+  inspect their resolved values, and set or clear a node's explicit mode. A prototype reaction
+  can run ordered actions to set a string, change a mode and close an overlay.
 - `variables.list` lists local collections, modes and values. `variables.upsertColor` creates or
   updates a color in a specific mode. `variables.bindPaint` binds it to a solid fill or stroke,
   and `variables.inspectPaint` reports the effective mode and resolved color on a node or instance.
@@ -44,6 +47,8 @@
   nothing: a layer inside an instance can be hidden, shown again and changed while hidden.
 
 ### Changed
+- The README walks through pairing, creating a frame and exporting it. The [reference guide](docs/guide.md)
+  includes screenshots of pairing, all eight console sections and all three themes.
 - `stop`, `restart` and a `setup` that needs a restart refuse when the running bridge was started
   from another installation folder, and `doctor` names that folder. A clone installed as a copy
   (`npm install -g --install-links .`) can now be edited and tested while agents use the bridge:

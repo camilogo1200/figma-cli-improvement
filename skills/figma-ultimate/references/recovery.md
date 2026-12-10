@@ -9,8 +9,9 @@ read the outcome, do only what that outcome allows, and hand anything unclear to
   `✗ <message> [<kind>] · outcome: <outcome> · request: <requestId>`.
   A failed batch (`batch-failed`, outcome `partial`) is followed by a JSON array with one entry per
   command: `index`, `success`, `created`, `error`, `kind`, `outcome`, `details`.
-- An error without `outcome` (invalid JSON, a missing file) happened before anything was sent: fix it
-  and run again.
+- A local JSON parsing or input-file error happens before the CLI sends the operation. Fix the file
+  and run again. For other errors without an outcome, inspect the request and the console before
+  deciding whether a write reached Figma.
 - **Node scripts:** a `BridgeError` with `kind`, `outcome`, `requestId`, `details` and, for batches,
   `results`.
 

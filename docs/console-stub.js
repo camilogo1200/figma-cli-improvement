@@ -26,12 +26,16 @@
   if (scene.appearance === 'dark') document.documentElement.classList.add('figma-dark');
   const mode = scene.mode || 'console', theme = scene.theme || 'ios', started = Date.now();
   const deliver = msg => setTimeout(() => window.dispatchEvent(new MessageEvent('message', { data: { pluginMessage: msg }, origin: 'https://www.figma.com' })), 0);
-  const identity = { file: 'Checkout flows', page: 'Checkout', pageId: 'p1', fileKey: 'fileA', instanceId: 'docs-instance', protocol: 4, build: 'docs' };
+  const identity = { file: 'Storefront', page: 'Checkout', pageId: 'p1', fileKey: 'fileA', instanceId: 'docs-instance', protocol: 4, build: 'docs' };
   const localJob = () => ({ id: 'x1', op: 'create', ms: Date.now() - started + 9000, done: 540, total: 1008, ownedNodes: 540, target: { page: 'Checkout', pageId: 'p1' } });
   window.parent = { postMessage(envelope) {
     const msg = envelope && envelope.pluginMessage; if (!msg) return;
     if (msg.type === 'identify') {
-      deliver({ type: 'identity', ...identity, deviceCredential: 'a'.repeat(64), uiMode: mode, uiTheme: theme, busy: false });
+      deliver({ type: 'identity', ...identity, deviceCredential: scene.pairing ? '' : 'a'.repeat(64), uiMode: mode, uiTheme: theme, busy: false });
+      if (scene.pairing) {
+        setTimeout(() => document.getElementById('connect-computer').click(), 100);
+        return;
+      }
       deliver({ type: 'status', ...identity, queued: 1, queuedBytes: 480000, limits: { queueJobs: 8, queueBytes: 16777216 }, current: localJob(), queue: [] });
     }
     if (msg.type === 'ui-mode') deliver({ type: 'ui-mode', mode: msg.mode });
@@ -49,9 +53,9 @@
       budgets: { jobs: 5, maxJobs: 32, bytes: 2400000, maxBytes: 33554432 },
       resources: { memory: { rss: 61000000, heapUsed: 18000000, external: 2000000 }, eventLoopDelayMs: { p99: 11.3 } },
       workers: [
-        { workerId: 'w1', sessionEpoch: 's1', fileKey: 'fileA', file: 'Checkout flows', page: 'Checkout', pageId: 'p1', connected: true, quarantine: false,
+        { workerId: 'w1', sessionEpoch: 's1', fileKey: 'fileA', file: 'Storefront', page: 'Checkout', pageId: 'p1', connected: true, quarantine: false,
           current: { requestId: 'r1', wireId: 'x1', laneId: 'auto-r1', label: 'Checkout · 24 screens', agentId: 'checkout-builder', op: 'create', category: 'change', phase: 'creating', executionMs: 9000, progress: { done, total: 1008 } } },
-        { workerId: 'w2', sessionEpoch: 's2', fileKey: 'fileB', file: 'Brand library', page: 'Components', pageId: 'q1', connected: true, quarantine: false, current: null },
+        { workerId: 'w2', sessionEpoch: 's2', fileKey: 'fileB', file: 'Storefront UI kit', page: 'Components', pageId: 'q1', connected: true, quarantine: false, current: null },
       ],
       highways: [
         { id: 'hw-1', fileKey: 'fileA', workerId: 'w1', sessionEpoch: 'hw-1', agentId: 'onboarding-builder', label: 'Onboarding', port: 51234, state: 'open', agent: 'connected', plugin: 'connected', queued: 2, outbox: 0, quarantine: false,
@@ -86,7 +90,7 @@
         { id: 't1', workerId: 'w1', laneId: 'auto-r1', label: 'Placement scan · Checkout', op: 'layoutInfo', category: 'query', outcome: 'succeeded', start: now - 41000, end: now - 40500 },
         { id: 't2', workerId: 'w1', laneId: '$control', op: 'info', category: 'query', outcome: 'succeeded', start: now - 30000, end: now - 29990 },
         { id: 't3', workerId: 'w1', laneId: '$exclusive', op: 'exportImage', category: 'screenshot', outcome: 'succeeded', start: now - 22000, end: now - 19000 },
-        { id: 't4', workerId: 'w1', laneId: '$exclusive', op: 'find', category: 'query', outcome: 'succeeded', start: now - 12000, end: now - 11800 },
+        { id: 't4', workerId: 'w1', laneId: '$exclusive', op: 'component.inspect', category: 'query', outcome: 'succeeded', start: now - 12000, end: now - 11800 },
         { id: 't5', workerId: 'w2', laneId: 'batch-r8', label: 'Batch 8 · 30 commands', op: 'batch', category: 'batch', outcome: 'partial', start: now - 50000, end: now - 31000 },
         { id: 't6', workerId: 'w2', laneId: '$control', op: 'ping', category: 'control', outcome: 'succeeded', start: now - 9000, end: now - 8995 },
         { id: 't7', workerId: 'w1', highwayId: 'hw-1', laneId: 'auto-h0', op: 'create', category: 'change', outcome: 'succeeded', start: now - 38000, end: now - 33000 },
@@ -94,7 +98,7 @@
         { id: 't9', workerId: 'w1', highwayId: 'hw-2', laneId: '$exclusive', op: 'exportImage', category: 'screenshot', outcome: 'succeeded', start: now - 32000, end: now - 27000 },
       ],
       recent: [
-        { id: 't4', workerId: 'w1', laneId: '$exclusive', op: 'find', category: 'query', outcome: 'succeeded', items: 24, responseBytes: 5120, target: { pageId: 'p1', page: 'Checkout', nodeId: 'p1', kind: 'read' }, completedAt: now - 11800, queueMs: 0, executionMs: 200 },
+        { id: 't4', workerId: 'w1', laneId: '$exclusive', op: 'component.inspect', category: 'query', outcome: 'succeeded', responseBytes: 740, target: { pageId: 'p1', page: 'Checkout', nodeId: '127:42', kind: 'read' }, completedAt: now - 11800, queueMs: 0, executionMs: 200 },
         { id: 't3', workerId: 'w1', laneId: '$exclusive', op: 'exportImage', category: 'screenshot', outcome: 'succeeded', responseBytes: 2202009, target: { pageId: 'p1', page: 'Checkout', nodeId: '127:44', kind: 'snapshot' }, completedAt: now - 19000, queueMs: 400, executionMs: 3000 },
         { id: 't5', workerId: 'w2', laneId: 'batch-r8', label: 'Batch 8 · 30 commands', op: 'batch', category: 'batch', outcome: 'partial', items: 30, kind: 'batch-failed', completedAt: now - 31000, queueMs: 1200, executionMs: 19000 },
         { id: 't1', workerId: 'w1', laneId: 'auto-r1', label: 'Placement scan · Checkout', agentId: 'checkout-builder', op: 'layoutInfo', category: 'query', outcome: 'succeeded', items: 21, responseBytes: 3100, target: { pageId: 'p1', page: 'Checkout', nodeId: null, kind: 'read' }, completedAt: now - 40500, queueMs: 0, executionMs: 500 },
@@ -131,7 +135,12 @@
     receive(msg) { this.onmessage?.({ data: JSON.stringify(msg) }); }
     send(text) {
       let msg; try { msg = JSON.parse(text); } catch { return; }
-      if (!/:3049\//.test(this.url) || msg.type !== 'hello') return;
+      if (!/:3049\//.test(this.url)) return;
+      if (scene.pairing && msg.type === 'pair-request') {
+        this.receive({ type: 'pair-pending', challenge: '384206' });
+        return;
+      }
+      if (msg.type !== 'hello') return;
       setTimeout(() => {
         this.receive({ type: 'ready', workerId: 'w1', sessionEpoch: 's1', coordinatorEpoch: 'docs', credential: 'docs-credential' });
         const tick = () => { this.receive(telemetry(++sequence)); apply(); };
